@@ -24,28 +24,18 @@ button.soft{background:#ede5d8;color:var(--ink);border-color:#d4c7b4}
 button.soft:hover{background:#e2d7c5}
 button.ghost{background:rgba(255,255,255,.14);color:#fff;border-color:rgba(255,255,255,.22)}
 button.ghost:hover{background:rgba(255,255,255,.24)}
-button.okbtn{background:var(--ok);color:#fff}
 button:disabled{opacity:.55;cursor:not-allowed}
 
-.workspace{flex:1;min-height:0;display:grid;grid-template-columns:330px 1fr 360px;gap:12px;padding:12px}
-@media(max-width:1120px){.workspace{grid-template-columns:1fr;height:auto}}
-.col{background:var(--panel);border:1px solid var(--line);border-radius:12px;display:flex;flex-direction:column;min-height:0;overflow:hidden;box-shadow:0 2px 8px rgba(43,36,31,.05)}
+.workspace{flex:1;min-height:0;display:grid;grid-template-columns:1fr 400px;gap:12px;padding:12px}
+@media(max-width:800px){body{height:auto;min-height:100vh}.workspace{grid-template-columns:1fr}}
+.col{min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:12px;display:flex;flex-direction:column;min-height:0;overflow:hidden;box-shadow:0 2px 8px rgba(43,36,31,.05)}
 .col-head{padding:12px 14px;border-bottom:1px solid var(--line);display:flex;align-items:center;justify-content:space-between;gap:8px;background:#faf6ef}
 .col-head h2{margin:0;font-size:15px}
 .col-body{flex:1;min-height:0;overflow-y:auto;padding:14px}
-
-/* 채팅 */
-.chat-log{display:flex;flex-direction:column;gap:10px}
-.msg{padding:10px 12px;border-radius:10px;font-size:13.5px;line-height:1.5;white-space:pre-wrap;word-break:break-word}
-.msg.user{align-self:flex-end;background:#e8eff7;border:1px solid #c9d9eb;max-width:88%}
-.msg.bot{align-self:flex-start;background:#f8f3eb;border:1px solid var(--line);max-width:95%}
-.proposal-card{margin-top:8px;padding:10px;border-radius:8px;background:#fff;border:1.5px solid #d5a353}
-.proposal-card h4{margin:0 0 6px;font-size:13px}
-.proposal-card ul{margin:4px 0 8px;padding-left:18px;font-size:12.5px}
-.quick-prompts{display:flex;flex-wrap:wrap;gap:6px;padding:8px 14px 0}
-.quick-chip{font-size:12px;padding:5px 9px;border-radius:99px;background:#f1e8da;color:var(--ink);border:1px solid #dccdb8}
-.chat-form{padding:10px 12px;border-top:1px solid var(--line);display:flex;gap:8px;background:#faf6ef}
-.chat-form textarea{flex:1;resize:none;border:1px solid #cfc2af;border-radius:8px;padding:8px 10px;font:inherit;font-size:13px;height:52px}
+.notice{padding:8px 12px;background:#faf2dc;color:#634b19;border:1px solid #e4cd8d;border-radius:8px;font-size:13px}
+#connectionBanner{margin:10px 12px 0}
+#draftNotice{margin-top:8px}
+#draftNotice button{padding:4px 8px;margin-left:4px}
 
 /* 벽돌집 */
 .status-banner{padding:12px 14px;border-radius:10px;color:#fff;background:#5e564f;display:flex;align-items:center;justify-content:space-between;gap:10px;border-left:8px solid var(--ok)}
@@ -85,17 +75,20 @@ button:disabled{opacity:.55;cursor:not-allowed}
 
 .drawer-box{margin-top:16px}
 .drawer-box h3{margin:0 0 8px;font-size:14px}
+.new-unit-fields{display:flex;flex-wrap:wrap;gap:6px;min-width:0;margin:0 0 10px;padding:8px;border:1px solid var(--line);border-radius:8px}
+.new-unit-fields legend{font-size:13px;font-weight:700}
+.new-unit-fields input,.new-unit-fields select{flex:1 1 13em;min-width:0}
 .catalog-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:8px}
 .cat-card{border:1px solid var(--line);border-radius:10px;padding:10px;background:#faf6ef;display:flex;flex-direction:column;justify-content:space-between;gap:8px}
 .cat-card h4{margin:0;font-size:13.5px}
 .cat-card p{margin:4px 0 0;font-size:12px;color:var(--muted);line-height:1.4}
 
 /* 오른쪽 패널 */
-.tabs{display:flex;gap:6px}
+.tabs{display:flex;flex-wrap:wrap;gap:6px}
 .tab{padding:5px 10px;font-size:12.5px;border-radius:6px;background:transparent;border:1px solid transparent;color:var(--muted)}
 .tab.active{background:#fff;border-color:var(--line);color:var(--ink)}
 label.field{display:block;font-size:12px;font-weight:700;color:var(--muted);margin:10px 0 4px}
-input[type=text],input[type=password],select,textarea.editor{width:100%;border:1px solid #cfc2af;border-radius:8px;padding:8px 10px;font:inherit;font-size:13px;background:#fff}
+input[type=text],select,textarea.editor{width:100%;border:1px solid #cfc2af;border-radius:8px;padding:8px 10px;font:inherit;font-size:13px;background:#fff}
 textarea.editor{min-height:66px;resize:vertical}
 .rule-row{display:flex;gap:6px;align-items:center;margin-bottom:6px}
 .rule-row .rid{width:54px;flex:none;text-align:center;font-weight:700}
@@ -103,12 +96,6 @@ textarea.editor{min-height:66px;resize:vertical}
 details.raw-log{margin-top:12px;font-size:12px;color:var(--muted)}
 details.raw-log pre{white-space:pre-wrap;background:#f5efe6;padding:8px;border-radius:8px;border:1px solid var(--line);max-height:180px;overflow:auto}
 
-/* 모달 */
-.modal-bg{position:fixed;inset:0;background:rgba(0,0,0,.45);display:none;align-items:center;justify-content:center;padding:16px;z-index:50}
-.modal-bg.open{display:flex}
-.modal{background:#fff;border-radius:12px;max-width:440px;width:100%;padding:18px;box-shadow:0 12px 32px rgba(0,0,0,.22)}
-.modal h3{margin:0 0 8px}
-.modal-actions{margin-top:14px;display:flex;justify-content:flex-end;gap:8px}
 .toast{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);background:#2b241f;color:#fff;padding:10px 16px;border-radius:99px;font-size:13px;display:none;z-index:60}
 </style>
 </head>
@@ -120,32 +107,13 @@ details.raw-log pre{white-space:pre-wrap;background:#f5efe6;padding:8px;border-r
   </div>
   <div class="toolbar">
     <button type="button" class="ghost" id="btnWatch" aria-pressed="true">실시간 감시 켜짐</button>
-    <button class="ghost" id="btnAiConfig">AI 모델 설정</button>
     <button class="ghost" id="btnUndo">직전으로 되돌리기</button>
     <button class="ghost" id="btnCheck">다시 점검하기</button>
   </div>
 </header>
+<div id="connectionBanner" class="notice" role="status" hidden>서버 연결이 끊겼습니다. 작성 중인 내용은 브라우저에 안전하게 임시 보관 중이며, 서버가 돌아오면 자동으로 다시 연결됩니다.</div>
 
 <div class="workspace">
-  <section class="col">
-    <div class="col-head">
-      <h2>AI 도우미</h2>
-      <span style="font-size:12px;color:var(--muted)" id="aiProviderBadge">Claude</span>
-    </div>
-    <div class="quick-prompts">
-      <button class="quick-chip" data-prompt="더치페이 정산 계산기를 만들어 줘. 총액과 인원수를 넣으면 각자 낼 돈을 알려주게 해 줘.">더치페이 계산기 만들기</button>
-      <button class="quick-chip" data-prompt="현재 프로젝트의 약속 카드와 블록들이 어떤 일을 하는지 쉽게 설명해 줘.">지금 구조 설명해 줘</button>
-    </div>
-    <div class="col-body chat-log" id="chatLog">
-      <div class="msg bot">안녕하세요! 어떤 프로그램을 만들고 싶으신가요?
-원하는 동작을 편하게 말씀하시거나, 가운데 아래 '부품 서랍'에서 부품을 먼저 골라 넣을 수 있어요.</div>
-    </div>
-    <form class="chat-form" id="chatForm">
-      <textarea id="chatInput" placeholder="예: 4명이서 48,000원 정산하는 계산기 만들어 줘"></textarea>
-      <button type="submit" class="primary" id="btnSend">보내기</button>
-    </form>
-  </section>
-
   <section class="col">
     <div class="col-head">
       <h2>내 프로그램 벽돌집</h2>
@@ -162,7 +130,19 @@ details.raw-log pre{white-space:pre-wrap;background:#f5efe6;padding:8px;border-r
       <div class="house-stage" id="houseStage"></div>
 
       <div class="drawer-box">
-        <h3>부품 서랍 (클릭해서 바로 추가)</h3>
+        <form id="newUnitForm">
+          <fieldset class="new-unit-fields">
+            <legend>+ 새 부품 만들기</legend>
+            <select id="newUnitKind" aria-label="새 부품 종류">
+              <option value="blocks">벽돌 (계산 블록)</option>
+              <option value="doors">창문 (바깥 통로)</option>
+            </select>
+            <input type="text" id="newUnitName" aria-label="새 부품 이름" placeholder="영어 소문자 이름 예: tax_calc" required>
+            <input type="text" id="newUnitDoing" aria-label="새 부품이 하는 일" placeholder="하는 일 예: 세금을 계산한다">
+            <button type="submit" class="primary" id="btnCreateUnit">추가하기</button>
+          </fieldset>
+        </form>
+        <h3>부품 서랍</h3>
         <div class="catalog-grid" id="catalogGrid"></div>
       </div>
 
@@ -185,20 +165,25 @@ details.raw-log pre{white-space:pre-wrap;background:#f5efe6;padding:8px;border-r
     <div class="col-body">
       <div id="panelCard">
         <p style="margin:0 0 8px;font-size:12.5px;color:var(--muted)">벽돌집에서 블록이나 창문을 누르면 약속을 보고 고칠 수 있어요.</p>
-        <label class="field">선택된 부품</label>
-        <select id="unitSelect"></select>
-        <label class="field">하는 일</label>
-        <textarea class="editor" id="cardDoing"></textarea>
-        <label class="field">받는 값 (입력)</label>
-        <input type="text" id="cardInput">
-        <label class="field">내보내는 값 (출력)</label>
-        <input type="text" id="cardOutput">
+        <label class="field" for="unitSelect">선택된 부품</label>
+        <select id="unitSelect" disabled></select>
+        <div id="draftNotice" class="notice" role="status" hidden>
+          <span id="draftStatus"></span>
+          <button type="button" class="soft" id="btnDiscardDraft">초안 버리기</button>
+        </div>
+        <label class="field" for="cardDoing">하는 일</label>
+        <textarea class="editor" id="cardDoing" disabled></textarea>
+        <label class="field" for="cardInput">받는 값 (입력)</label>
+        <textarea class="editor" id="cardInput" rows="2" disabled></textarea>
+        <label class="field" for="cardOutput">내보내는 값 (출력)</label>
+        <textarea class="editor" id="cardOutput" rows="2" disabled></textarea>
         <label class="field">지켜야 할 약속 (금지 사항)</label>
         <div id="rulesList"></div>
         <div style="display:flex;gap:8px;margin-top:10px">
-          <button type="button" class="soft" id="btnAddRule">+ 약속 추가</button>
-          <button type="button" class="primary" id="btnSaveCard" style="flex:1">약속 저장 & 점검</button>
+          <button type="button" class="soft" id="btnAddRule" disabled>+ 약속 추가</button>
+          <button type="button" class="primary" id="btnSaveCard" style="flex:1" disabled>약속 저장 & 점검</button>
         </div>
+        <button type="button" class="soft" id="btnRemoveUnit" style="margin-top:10px" disabled>이 부품 제거</button>
       </div>
 
       <div id="panelRun" style="display:none">
@@ -224,38 +209,6 @@ details.raw-log pre{white-space:pre-wrap;background:#f5efe6;padding:8px;border-r
   </section>
 </div>
 
-<div class="modal-bg" id="aiModal">
-  <div class="modal">
-    <h3>AI 모델 연결 설정</h3>
-    <p style="margin:0 0 10px;font-size:12.5px;color:var(--muted)">입력한 키는 이 브라우저 화면에서만 임시로 쓰이며 파일에 저장되지 않습니다.</p>
-    <div style="margin:0 0 10px;padding:8px 10px;border-radius:8px;background:#faf6ef;border:1px solid var(--line);font-size:12px;display:flex;align-items:center;justify-content:space-between;gap:8px">
-      <span>외부 하네스(Antigravity·Claude Code·Codex·Hermes)로 쓰고 싶다면</span>
-      <button type="button" class="soft" id="btnGoHarness" style="padding:5px 9px;font-size:12px;white-space:nowrap">하네스 세팅 보기</button>
-    </div>
-    <label class="field">AI 종류</label>
-    <select id="cfgProvider">
-      <option value="anthropic">Claude (Anthropic)</option>
-      <option value="gemini">Gemini (Google)</option>
-      <option value="openai">ChatGPT (OpenAI)</option>
-      <option value="ollama">내 컴퓨터 모델 (Ollama)</option>
-    </select>
-    <label class="field">모델 이름 (비우면 기본 모델)</label>
-    <input type="text" id="cfgModel" placeholder="예: claude-sonnet-4-20250514">
-    <div id="apiKeyGroup">
-      <label class="field">API 키 <span id="envKeyHint" style="font-weight:400"></span></label>
-      <input type="password" id="cfgApiKey" placeholder="환경 변수에 이미 있으면 비워도 됩니다">
-    </div>
-    <div id="ollamaGroup" style="display:none">
-      <label class="field">Ollama 주소</label>
-      <input type="text" id="cfgOllamaUrl" value="http://127.0.0.1:11434">
-    </div>
-    <div class="modal-actions">
-      <button type="button" class="soft" id="btnCloseModal">닫기</button>
-      <button type="button" class="primary" id="btnSaveModal">적용</button>
-    </div>
-  </div>
-</div>
-
 <div class="toast" id="toast"></div>
 
 <script>
@@ -263,10 +216,10 @@ const appState = {
   data: null,
   selectedRel: '',
   cardDirty: false,
-  cardRevision: 0,
-  history: [],
-  ai: { provider: 'anthropic', model: '', api_keys: {anthropic:'', gemini:'', openai:''}, ollama_url: 'http://127.0.0.1:11434' }
+  savingDraftKey: null
 };
+const memoryDrafts = new Map();
+const volatileDraftNotice = '초안을 이 창에서만 보관 중입니다. 창을 닫기 전에 약속을 저장해 주세요.';
 
 function esc(s){return String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function toast(msg){const el=document.getElementById('toast');el.textContent=msg;el.style.display='block';clearTimeout(window._tt);window._tt=setTimeout(()=>el.style.display='none',2800)}
@@ -275,13 +228,17 @@ async function api(path, body){
   const opt = body === undefined ? {method:'GET'} : {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)};
   const res = await fetch(path, opt);
   const json = await res.json();
-  if(!json.ok || json.error === true){
-    throw new Error(json.reply || (typeof json.error === 'string' && json.error) || '요청 처리에 실패했습니다.');
+  if(!res.ok || !json.ok){
+    throw new Error(json.error || '요청 처리에 실패했습니다.');
   }
   return json;
 }
 
 function renderState(data){
+  if(appState.data?.project_name !== data.project_name){
+    appState.selectedRel = '';
+    appState.cardDirty = false;
+  }
   appState.data = data;
   document.getElementById('projectBadge').textContent = data.project_name || 'blockkit';
   document.getElementById('snapBadge').textContent = '저장 기록 ' + (data.snapshots||[]).length + '개';
@@ -300,7 +257,6 @@ function renderState(data){
   renderUnitSelect(data.units||[]);
   renderSnapshots(data.snapshots||[]);
   renderHarnesses(data.harnesses||[]);
-  updateAiBadge();
 }
 
 function renderHouse(units, chk){
@@ -343,7 +299,9 @@ function renderCatalog(items){
         <h4>${esc(it.title)}</h4>
         <p>${esc(it.description)}</p>
       </div>
-      <button class="${it.installed?'soft':'primary'}" data-cat="${esc(it.id)}" ${it.installed?'disabled':''}>${it.installed?'이미 들어 있음':'프로젝트에 넣기'}</button>
+      ${it.installed
+        ? `<button type="button" class="soft" data-cat-remove="${esc(it.id)}">프로젝트에서 빼기</button>`
+        : `<button type="button" class="primary" data-cat="${esc(it.id)}">프로젝트에 넣기</button>`}
     </div>`).join('');
   document.querySelectorAll('[data-cat]').forEach(btn=>{
     btn.onclick = async ()=>{
@@ -355,10 +313,47 @@ function renderCatalog(items){
       }catch(e){ toast(e.message); btn.disabled = false; }
     };
   });
+  document.querySelectorAll('[data-cat-remove]').forEach(btn=>{
+    btn.onclick = ()=>removeUnit(btn.dataset.catRemove, btn);
+  });
 }
+
+async function removeUnit(rel, button){
+  if(!rel || !window.confirm(rel + ' 부품을 프로젝트에서 제거할까요?')) return;
+  const key = draftKey(rel);
+  button.disabled = true;
+  try{
+    const res = await api('/api/unit/remove', {unit_rel: rel});
+    clearDraft(key);
+    renderState(res.state);
+    toast(rel + ' 부품을 제거했습니다.');
+  }catch(e){ toast(e.message); }
+  finally{ button.disabled = button.id === 'btnRemoveUnit' && !appState.selectedRel; }
+}
+
+document.getElementById('btnRemoveUnit').onclick = e=>removeUnit(appState.selectedRel, e.currentTarget);
+document.getElementById('newUnitForm').onsubmit = async e=>{
+  e.preventDefault();
+  const form = e.currentTarget;
+  const fields = form.querySelector('fieldset');
+  if(fields.disabled) return;
+  fields.disabled = true;
+  try{
+    const res = await api('/api/unit/create', {
+      kind: document.getElementById('newUnitKind').value,
+      name: document.getElementById('newUnitName').value.trim(),
+      doing: document.getElementById('newUnitDoing').value.trim()
+    });
+    renderState(res.state);
+    form.reset();
+    toast('새 부품을 추가했습니다.');
+  }catch(e){ toast(e.message); }
+  finally{ fields.disabled = false; }
+};
 
 function renderUnitSelect(units){
   const sel = document.getElementById('unitSelect');
+  sel.disabled = units.length === 0;
   sel.innerHTML = units.map(u=>`<option value="${esc(u.rel)}">${esc(u.kind==='doors'?'창문':'벽돌')}: ${esc(u.name)}</option>`).join('');
   const selected = units.find(u=>u.rel === appState.selectedRel) || units[0];
   selectUnit(selected?.rel || '');
@@ -368,26 +363,90 @@ function selectUnit(rel){
   if(rel !== appState.selectedRel){
     appState.selectedRel = rel;
     appState.cardDirty = false;
-    appState.cardRevision++;
   }
   document.getElementById('unitSelect').value = rel;
   if(!appState.cardDirty) loadCardEditor(rel);
   renderHouse(appState.data.units||[], appState.data.check||{});
 }
 
+function draftKey(rel){
+  return `blockkit_draft:${appState.data.project_name}:${rel}`;
+}
+
+function readDraft(key){
+  if(memoryDrafts.has(key)) return memoryDrafts.get(key);
+  try{
+    const draft = JSON.parse(localStorage.getItem(key));
+    if(draft && ['doing', 'input', 'output'].every(field=>typeof draft[field] === 'string')
+        && Array.isArray(draft.forbidden)
+        && draft.forbidden.every(rule=>rule && typeof rule.id === 'string' && typeof rule.text === 'string')){
+      return draft;
+    }
+  }catch{}
+  return null;
+}
+
+function sameCard(left, right){
+  return left && right && left.doing === right.doing && left.input === right.input
+    && left.output === right.output && left.forbidden.length === right.forbidden.length
+    && left.forbidden.every((rule, i)=>rule.id === right.forbidden[i].id && rule.text === right.forbidden[i].text);
+}
+
+function clearDraft(key, submitted){
+  if(submitted){
+    const current = readDraft(key);
+    if(current && !sameCard(current, submitted)) return;
+  }
+  memoryDrafts.delete(key);
+  try{
+    localStorage.removeItem(key);
+  }catch{ toast('브라우저에서 초안을 지울 수 없습니다.'); }
+}
+
+function readCardEditor(){
+  return {
+    doing: document.getElementById('cardDoing').value,
+    input: document.getElementById('cardInput').value,
+    output: document.getElementById('cardOutput').value,
+    forbidden: Array.from(document.querySelectorAll('#rulesList .rule-row'), row=>({
+      id: row.querySelector('.rid').value,
+      text: row.querySelector('.rtxt').value
+    }))
+  };
+}
+
+function showDraftNotice(message){
+  document.getElementById('draftStatus').textContent = message;
+  document.getElementById('draftNotice').hidden = !message;
+}
+
 function loadCardEditor(rel){
   const unit = (appState.data?.units||[]).find(u=>u.rel === rel);
-  for(const id of ['cardDoing', 'cardInput', 'cardOutput', 'btnAddRule', 'btnSaveCard']){
+  const key = unit ? draftKey(rel) : null;
+  for(const id of ['cardDoing', 'cardInput', 'cardOutput', 'btnAddRule', 'btnRemoveUnit']){
     document.getElementById(id).disabled = !unit;
   }
-  document.getElementById('cardDoing').value = unit?.doing || '';
-  document.getElementById('cardInput').value = unit?.input || '';
-  document.getElementById('cardOutput').value = unit?.output || '';
-  const list = document.getElementById('rulesList');
-  list.innerHTML = '';
-  if(!unit) return;
-  const rules = (unit.forbidden && unit.forbidden.length) ? unit.forbidden : [{id:'N1', text:''}];
-  rules.forEach(r=>addRuleRow(r.id, r.text));
+  document.getElementById('btnSaveCard').disabled = !unit || appState.savingDraftKey !== null;
+  const saved = {
+    doing: unit?.doing || '',
+    input: unit?.input || '',
+    output: unit?.output || '',
+    forbidden: unit?.forbidden?.length ? unit.forbidden : (unit ? [{id:'N1', text:''}] : [])
+  };
+  const draft = key && readDraft(key);
+  appState.cardDirty = Boolean(draft && (!sameCard(draft, saved) || appState.savingDraftKey === key));
+  if(appState.cardDirty){
+    showDraftNotice(memoryDrafts.has(key) ? volatileDraftNotice : '브라우저에 보관한 초안을 불러왔습니다.');
+  }else{
+    if(draft) clearDraft(key, draft);
+    showDraftNotice('');
+  }
+  const card = appState.cardDirty ? draft : saved;
+  document.getElementById('cardDoing').value = card.doing;
+  document.getElementById('cardInput').value = card.input;
+  document.getElementById('cardOutput').value = card.output;
+  document.getElementById('rulesList').replaceChildren();
+  card.forbidden.forEach(r=>addRuleRow(r.id, r.text));
 }
 
 function addRuleRow(id, text){
@@ -455,48 +514,33 @@ function renderHarnesses(items){
   });
 }
 
-function updateAiBadge(){
-  const names = {anthropic:'Claude', gemini:'Gemini', openai:'OpenAI', ollama:'Ollama'};
-  document.getElementById('aiProviderBadge').textContent = names[appState.ai.provider] || appState.ai.provider;
-  const envKeys = appState.data?.env_keys || {};
-  const editingProvider = document.getElementById('cfgProvider').value;
-  document.getElementById('envKeyHint').textContent = envKeys[editingProvider] ? '(환경 변수에 키 있음)' : '(키 필요)';
-}
-
-function appendMsg(role, text, proposals){
-  const log = document.getElementById('chatLog');
-  const div = document.createElement('div');
-  div.className = 'msg ' + (role === 'user' ? 'user' : 'bot');
-  div.textContent = text;
-  if(proposals && proposals.length){
-    proposals.forEach(p=>{
-      const card = document.createElement('div');
-      card.className = 'proposal-card';
-      const rules = (p.forbidden||[]).map(r=>`<li>[${esc(r.id)}] ${esc(r.text)}</li>`).join('');
-      card.innerHTML = `<h4>약속 카드 제안: ${esc(p.unit_rel)}</h4><div style="font-size:12.5px">${esc(p.doing)}</div><ul>${rules}</ul><button class="okbtn">이 약속 승인하고 저장</button>`;
-      card.querySelector('button').onclick = async (ev)=>{
-        ev.target.disabled = true;
-        try{
-          const res = await api('/api/proposal/apply', {unit_rel:p.unit_rel, raw_card:p.raw_card});
-          renderState(res.state);
-          ev.target.textContent = '승인 완료';
-          toast('약속 카드를 저장했습니다.');
-        }catch(e){ toast(e.message); ev.target.disabled = false; }
-      };
-      div.appendChild(card);
-    });
-  }
-  log.appendChild(div);
-  log.scrollTop = log.scrollHeight;
-}
-
 function markCardDirty(){
+  const key = draftKey(appState.selectedRel);
+  const draft = readCardEditor();
   appState.cardDirty = true;
-  appState.cardRevision++;
+  try{
+    localStorage.setItem(key, JSON.stringify(draft));
+    memoryDrafts.delete(key);
+    showDraftNotice('브라우저에 초안을 임시 보관했습니다.');
+  }catch{
+    memoryDrafts.set(key, draft);
+    showDraftNotice(volatileDraftNotice);
+  }
 }
 for(const id of ['cardDoing', 'cardInput', 'cardOutput', 'rulesList']){
   document.getElementById(id).addEventListener('input', markCardDirty);
 }
+window.addEventListener('beforeunload', event=>{
+  if(appState.cardDirty){
+    event.preventDefault();
+    event.returnValue = '';
+  }
+});
+document.getElementById('btnDiscardDraft').onclick = ()=>{
+  const rel = appState.selectedRel;
+  clearDraft(draftKey(rel));
+  loadCardEditor(rel);
+};
 document.getElementById('unitSelect').onchange = e=>selectUnit(e.target.value);
 document.getElementById('btnAddRule').onclick = ()=>{
   const count = document.querySelectorAll('#rulesList .rule-row').length + 1;
@@ -504,23 +548,28 @@ document.getElementById('btnAddRule').onclick = ()=>{
   markCardDirty();
 };
 document.getElementById('btnSaveCard').onclick = async ()=>{
-  const submittedRevision = appState.cardRevision;
-  const forbidden = Array.from(document.querySelectorAll('#rulesList .rule-row')).map(row=>({
-    id: row.querySelector('.rid').value.trim() || 'N1',
-    text: row.querySelector('.rtxt').value.trim()
-  })).filter(r=>r.text);
+  const rel = appState.selectedRel;
+  const key = draftKey(rel);
+  const card = readCardEditor();
+  const forbidden = card.forbidden.map(rule=>({
+    id: rule.id.trim() || 'N1', text: rule.text.trim()
+  })).filter(rule=>rule.text);
+  appState.savingDraftKey = key;
+  const button = document.getElementById('btnSaveCard');
+  button.disabled = true;
   try{
-    const res = await api('/api/card/save', {
-      unit_rel: appState.selectedRel,
-      doing: document.getElementById('cardDoing').value,
-      input: document.getElementById('cardInput').value,
-      output: document.getElementById('cardOutput').value,
-      forbidden
-    });
-    if(submittedRevision === appState.cardRevision) appState.cardDirty = false;
+    const res = await api('/api/card/save', {unit_rel: rel, ...card, forbidden});
+    clearDraft(key, card);
+    if(draftKey(appState.selectedRel) === key && sameCard(readCardEditor(), card)){
+      appState.cardDirty = false;
+    }
     renderState(res.state);
     toast('약속을 저장하고 다시 점검했습니다.');
   }catch(e){ toast(e.message); }
+  finally{
+    appState.savingDraftKey = null;
+    button.disabled = !appState.selectedRel;
+  }
 };
 
 document.getElementById('btnCheck').onclick = async ()=>{
@@ -559,74 +608,11 @@ document.querySelectorAll('.tab').forEach(t=>{
   t.onclick = ()=> switchTab(t.dataset.tab);
 });
 
-document.getElementById('btnGoHarness').onclick = ()=>{
-  document.getElementById('aiModal').classList.remove('open');
-  switchTab('harness');
-};
-
-document.querySelectorAll('.quick-chip').forEach(c=>{
-  c.onclick = ()=>{ document.getElementById('chatInput').value = c.dataset.prompt; };
-});
-
-document.getElementById('chatForm').onsubmit = async e=>{
-  e.preventDefault();
-  const inp = document.getElementById('chatInput');
-  const msg = inp.value.trim();
-  if(!msg) return;
-  inp.value = '';
-  appendMsg('user', msg);
-  const btn = document.getElementById('btnSend');
-  btn.disabled = true;
-  try{
-    const res = await api('/api/chat', {
-      provider: appState.ai.provider,
-      model: appState.ai.model,
-      api_key: appState.ai.api_keys[appState.ai.provider] || '',
-      ollama_url: appState.ai.ollama_url,
-      message: msg,
-      history: appState.history.slice(-8)
-    });
-    appState.history.push({role:'user', text:msg}, {role:'assistant', text:res.reply});
-    appendMsg('bot', res.reply, res.card_proposals);
-    renderState(res.state);
-  }catch(err){
-    appendMsg('bot', err.message);
-  }finally{ btn.disabled = false; }
-};
-
-const modal = document.getElementById('aiModal');
-document.getElementById('btnAiConfig').onclick = ()=>{
-  document.getElementById('cfgProvider').value = appState.ai.provider;
-  document.getElementById('cfgModel').value = appState.ai.model;
-  document.getElementById('cfgOllamaUrl').value = appState.ai.ollama_url;
-  showProviderFields(appState.ai.provider);
-  modal.classList.add('open');
-};
-document.getElementById('btnCloseModal').onclick = ()=> modal.classList.remove('open');
-function showProviderFields(provider){
-  const isOllama = provider === 'ollama';
-  document.getElementById('cfgApiKey').value = appState.ai.api_keys[provider] || '';
-  document.getElementById('apiKeyGroup').style.display = isOllama ? 'none' : 'block';
-  document.getElementById('ollamaGroup').style.display = isOllama ? 'block' : 'none';
-  updateAiBadge();
-}
-document.getElementById('cfgProvider').onchange = e=>showProviderFields(e.target.value);
-document.getElementById('btnSaveModal').onclick = ()=>{
-  appState.ai.provider = document.getElementById('cfgProvider').value;
-  appState.ai.model = document.getElementById('cfgModel').value.trim();
-  if(appState.ai.provider !== 'ollama'){
-    appState.ai.api_keys[appState.ai.provider] = document.getElementById('cfgApiKey').value.trim();
-  }
-  appState.ai.ollama_url = document.getElementById('cfgOllamaUrl').value.trim();
-  updateAiBadge();
-  modal.classList.remove('open');
-  toast('AI 모델 설정을 적용했습니다.');
-};
-
 let liveWatch = true;
 let watchGeneration = 0;
 let watchBusy = false;
 const watchButton = document.getElementById('btnWatch');
+const connectionBanner = document.getElementById('connectionBanner');
 watchButton.onclick = ()=>{
   liveWatch = !liveWatch;
   watchGeneration++;
@@ -645,15 +631,23 @@ async function pollWatch(){
     const watch = await api('/api/watch');
     if(!stillCurrent()) return;
     watchButton.title = '';
-    if(watch.fingerprint === rendered?.fingerprint) return;
+    const reconnecting = !connectionBanner.hidden;
+    connectionBanner.hidden = true;
+    if(!reconnecting && watch.fingerprint === rendered?.fingerprint) return;
     const res = await api('/api/state');
     if(stillCurrent()) renderState(res.state);
   }catch(e){
-    if(stillCurrent()) watchButton.title = e.message;
+    if(stillCurrent()){
+      connectionBanner.hidden = false;
+      watchButton.title = e.message;
+    }
   }finally{ watchBusy = false; }
 }
 
-api('/api/state').then(res=>renderState(res.state)).catch(e=>toast(e.message))
+api('/api/state').then(res=>renderState(res.state)).catch(e=>{
+  connectionBanner.hidden = false;
+  toast(e.message);
+})
   .finally(()=>setInterval(pollWatch, 3000));
 </script>
 </body>

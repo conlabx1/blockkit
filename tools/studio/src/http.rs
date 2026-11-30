@@ -1,4 +1,4 @@
-use crate::{ai, catalog, harness, project, snapshot, ui};
+use crate::{catalog, harness, project, snapshot, ui};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -36,7 +36,6 @@ pub fn build_state_json(root: &Path, check_opt: Option<project::CheckResult>) ->
         "snapshots": snapshots,
         "catalog": catalog_items,
         "harnesses": harness::status(root),
-        "env_keys": ai::env_key_status(),
     })
 }
 
@@ -180,6 +179,27 @@ fn parse_json_body(body: &[u8]) -> Result<Value, String> {
     serde_json::from_slice(body).map_err(|e| format!("JSON 형식이 올바르지 않습니다: {e}"))
 }
 
+fn change_unit(
+    stream: &mut impl Write,
+    root: &Path,
+    body: &[u8],
+    label: &str,
+    change: impl FnOnce(&Value) -> Result<(), String>,
+) {
+    let payload = match parse_json_body(body) {
+        Ok(payload) => payload,
+        Err(e) => return send_err(stream, 400, &e),
+    };
+    if let Err(e) = snapshot::create(root, label) {
+        return send_err(stream, 500, &e);
+    }
+    if let Err(e) = change(&payload) {
+        return send_err(stream, 400, &e);
+    }
+    let state = build_state_json(root, None);
+    send_json(stream, 200, &json!({ "ok": true, "state": state }));
+}
+
 pub fn handle_connection(mut stream: TcpStream, root: &Path, write_lock: Arc<Mutex<()>>) {
     if let Err(e) = stream.set_read_timeout(Some(Duration::from_secs(10))) {
         return send_err(&mut stream, 500, &format!("연결 제한 시간 설정 실패: {e}"));
@@ -207,8 +227,9 @@ pub fn handle_http(
 
     let mutates = matches!(
         path.as_str(),
-        "/api/card/save" | "/api/proposal/apply" | "/api/catalog/add"
-            | "/api/undo" | "/api/harness/setup" | "/api/chat"
+        "/api/card/save" | "/api/catalog/add"
+            | "/api/unit/create" | "/api/unit/remove"
+            | "/api/undo" | "/api/harness/setup"
     );
     let _guard = if method == "POST" && mutates {
         match write_lock.lock() {
@@ -275,7 +296,7 @@ pub fn handle_http(
                 }),
             );
         }
-        ("POST", "/api/card/save") | ("POST", "/api/proposal/apply") => {
+        ("POST", "/api/card/save") => {
             let payload = match parse_json_body(&body) {
                 Ok(v) => v,
                 Err(e) => return send_err(&mut stream, 400, &e),
@@ -334,6 +355,20 @@ pub fn handle_http(
                 &json!({ "ok": true, "added": title, "state": state }),
             );
         }
+        ("POST", "/api/unit/create") => {
+            change_unit(&mut stream, root, &body, "unit_create", |payload| {
+                let kind = payload["kind"].as_str().unwrap_or("");
+                let name = payload["name"].as_str().unwrap_or("");
+                let doing = payload["doing"].as_str().unwrap_or("");
+                project::create_custom_unit(root, kind, name, doing)
+            });
+        }
+        ("POST", "/api/unit/remove") => {
+            change_unit(&mut stream, root, &body, "unit_remove", |payload| {
+                let unit_rel = payload["unit_rel"].as_str().unwrap_or("");
+                project::remove_unit(root, unit_rel)
+            });
+        }
         ("POST", "/api/harness/setup") => {
             let payload = match parse_json_body(&body) {
                 Ok(v) => v,
@@ -368,93 +403,6 @@ pub fn handle_http(
                 &json!({
                     "ok": true,
                     "restored": snapshot::meta_to_json(&restored),
-                    "state": state,
-                }),
-            );
-        }
-        ("POST", "/api/chat") => {
-            let payload = match parse_json_body(&body) {
-                Ok(v) => v,
-                Err(e) => return send_err(&mut stream, 400, &e),
-            };
-            let message = payload
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            if message.is_empty() {
-                return send_err(&mut stream, 400, "보낼 내용을 입력해 주세요.");
-            }
-            let provider = payload
-                .get("provider")
-                .and_then(Value::as_str)
-                .unwrap_or("anthropic")
-                .to_string();
-            let model = payload
-                .get("model")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            let api_key = payload
-                .get("api_key")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            let ollama_url = payload
-                .get("ollama_url")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_string();
-            let history: Vec<(String, String)> = payload
-                .get("history")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|item| {
-                            let role = item.get("role").and_then(Value::as_str)?;
-                            let text = item.get("text").and_then(Value::as_str)?;
-                            Some((role.to_string(), text.to_string()))
-                        })
-                        .collect()
-                })
-                .unwrap_or_default();
-
-            let outcome = ai::run_chat(
-                root,
-                ai::ChatInput {
-                    provider,
-                    model,
-                    api_key,
-                    ollama_url,
-                    message,
-                    history,
-                },
-            );
-            if outcome.error {
-                return send_json(&mut stream, 400, &json!({
-                    "ok": false,
-                    "error": true,
-                    "reply": outcome.reply,
-                }));
-            }
-            let proposals: Vec<Value> = outcome
-                .card_proposals
-                .iter()
-                .map(ai::proposal_to_json)
-                .collect();
-            let state = build_state_json(root, outcome.check_result);
-            send_json(
-                &mut stream,
-                200,
-                &json!({
-                    "ok": true,
-                    "error": false,
-                    "reply": outcome.reply,
-                    "provider_used": outcome.provider_used,
-                    "applied_files": outcome.applied_files,
-                    "added_catalog": outcome.added_catalog,
-                    "card_proposals": proposals,
                     "state": state,
                 }),
             );

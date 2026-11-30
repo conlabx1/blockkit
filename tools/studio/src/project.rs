@@ -146,6 +146,43 @@ fn is_allowed_code_file(parts: &[String]) -> bool {
     }
 }
 
+pub fn atomic_write(path: &Path, content: &str) -> Result<(), String> {
+    let name = path.file_name().ok_or("저장할 파일 이름이 없습니다.")?;
+    let permissions = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_file() && !meta.permissions().readonly() => Some(meta.permissions()),
+        Ok(_) => return Err(format!("쓸 수 있는 일반 파일이 아닙니다: {}", path.display())),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+        Err(err) => return Err(err.to_string()),
+    };
+    let (temp_path, mut file) = loop {
+        let nanos = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_err(|err| err.to_string())?
+            .as_nanos();
+        let mut temp_name = name.to_owned();
+        temp_name.push(format!(".tmp.{}.{nanos}", std::process::id()));
+        let temp_path = path.with_file_name(temp_name);
+        match fs::File::create_new(&temp_path) {
+            Ok(file) => break (temp_path, file),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err.to_string()),
+        }
+    };
+    let result = (|| {
+        if let Some(permissions) = permissions {
+            file.set_permissions(permissions)?;
+        }
+        file.write_all(content.as_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temp_path, path)
+    })();
+    result.map_err(|err| match fs::remove_file(&temp_path) {
+        Ok(()) => err.to_string(),
+        Err(cleanup) => format!("{err}. 임시 파일 정리 실패 ({}): {cleanup}", temp_path.display()),
+    })
+}
+
 pub fn write_project_file(root: &Path, rel_path: &str, content: &str) -> Result<(), String> {
     let parts = clean_rel_parts(rel_path)?;
     if !is_allowed_code_file(&parts) {
@@ -159,7 +196,7 @@ pub fn write_project_file(root: &Path, rel_path: &str, content: &str) -> Result<
     if let Some(parent) = full.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("폴더 만들기 실패: {e}"))?;
     }
-    fs::write(&full, content).map_err(|e| format!("파일 쓰기 실패: {e}"))
+    atomic_write(&full, content).map_err(|e| format!("파일 쓰기 실패: {e}"))
 }
 
 pub fn write_card_file(root: &Path, unit_rel: &str, content: &str) -> Result<(), String> {
@@ -174,7 +211,7 @@ pub fn write_card_file(root: &Path, unit_rel: &str, content: &str) -> Result<(),
     if !root.join(unit_rel).is_dir() {
         return Err("저장할 블록 또는 통로 폴더를 찾을 수 없습니다.".to_string());
     }
-    fs::write(root.join(card_rel), content).map_err(|e| format!("카드 저장 실패: {e}"))
+    atomic_write(&root.join(card_rel), content).map_err(|e| format!("카드 저장 실패: {e}"))
 }
 
 pub fn parse_card(raw: &str) -> (String, String, String, Vec<ForbiddenRule>) {
@@ -289,10 +326,6 @@ pub fn scan_units(root: &Path) -> Vec<UnitInfo> {
         }
     }
     units
-}
-
-pub fn read_app_main(root: &Path) -> String {
-    fs::read_to_string(root.join("app/src/main.rs")).unwrap_or_default()
 }
 
 pub fn watch_fingerprint(root: &Path) -> String {
@@ -453,24 +486,236 @@ pub fn run_cargo_update_workspace(root: &Path) -> Result<(), String> {
     }
 }
 
-pub fn append_app_dependency(root: &Path, kind: &str, name: &str) -> Result<(), String> {
+fn read_app_manifest(root: &Path) -> Result<String, String> {
     ensure_no_symlink_along(root, Path::new("app/Cargo.toml"))?;
-    let manifest_path = root.join("app/Cargo.toml");
-    let content = fs::read_to_string(&manifest_path)
-        .map_err(|e| format!("app/Cargo.toml 읽기 실패: {e}"))?;
-    let dep_line = format!("{name} = {{ path = \"../{kind}/{name}\" }}");
-    if content.contains(&format!("{name} =")) {
-        return Ok(());
+    fs::read_to_string(root.join("app/Cargo.toml"))
+        .map_err(|e| format!("app/Cargo.toml 읽기 실패: {e}"))
+}
+
+fn manifest_section(lines: &[&str], header: &str) -> Option<std::ops::Range<usize>> {
+    fn heading(line: &str) -> &str {
+        line.split('#').next().unwrap_or("").trim()
     }
-    let mut lines: Vec<String> = content.lines().map(str::to_string).collect();
-    if let Some(pos) = lines.iter().position(|l| l.trim() == "[dependencies]") {
-        lines.insert(pos + 1, dep_line);
+    let start = lines
+        .iter()
+        .position(|line| heading(line) == header)? + 1;
+    let count = lines[start..]
+        .iter()
+        .take_while(|line| !heading(line).starts_with('['))
+        .count();
+    Some(start..start + count)
+}
+
+fn dependency_key(line: &str) -> Option<&str> {
+    line.split_once('=').map(|(key, _)| key.trim())
+}
+
+pub fn append_app_dependency(root: &Path, kind: &str, name: &str) -> Result<(), String> {
+    let content = read_app_manifest(root)?;
+    let mut lines: Vec<&str> = content.lines().collect();
+    let dep_line = format!("{name} = {{ path = \"../{kind}/{name}\" }}");
+    if let Some(section) = manifest_section(&lines, "[dependencies]") {
+        if lines[section.clone()]
+            .iter()
+            .any(|line| dependency_key(line) == Some(name))
+        {
+            return Ok(());
+        }
+        lines.insert(section.start, &dep_line);
     } else {
-        lines.push("[dependencies]".to_string());
-        lines.push(dep_line);
+        lines.extend(["[dependencies]", &dep_line]);
     }
     let updated = format!("{}\n", lines.join("\n"));
-    fs::write(&manifest_path, updated).map_err(|e| format!("app/Cargo.toml 쓰기 실패: {e}"))
+    atomic_write(&root.join("app/Cargo.toml"), &updated)
+        .map_err(|e| format!("app/Cargo.toml 쓰기 실패: {e}"))
+}
+
+pub fn remove_app_dependency(root: &Path, name: &str) -> Result<(), String> {
+    let content = read_app_manifest(root)?;
+    let mut lines: Vec<&str> = content.split_inclusive('\n').collect();
+    for header in ["[dependencies]", "[dev-dependencies]"] {
+        if let Some(section) = manifest_section(&lines, header) {
+            for line in &mut lines[section] {
+                if dependency_key(line) == Some(name) {
+                    *line = "";
+                }
+            }
+        }
+    }
+    atomic_write(&root.join("app/Cargo.toml"), &lines.concat())
+        .map_err(|e| format!("app/Cargo.toml 쓰기 실패: {e}"))
+}
+
+fn unit_change_manifest(root: &Path) -> Result<String, String> {
+    for path in ["Cargo.toml", "Cargo.lock"] {
+        ensure_no_symlink_along(root, Path::new(path))?;
+    }
+    read_app_manifest(root)
+}
+
+pub(crate) fn manifest_for_new_unit(root: &Path, name: &str) -> Result<String, String> {
+    let manifest = unit_change_manifest(root)?;
+    let lines: Vec<_> = manifest.lines().collect();
+    let already_connected = manifest_section(&lines, "[dependencies]").is_some_and(|section| {
+        lines[section]
+            .iter()
+            .any(|line| dependency_key(line) == Some(name))
+    });
+    if already_connected
+        || ["blocks", "doors"]
+            .iter()
+            .any(|kind| root.join(kind).join(name).exists())
+    {
+        return Err(format!("'{name}' 이름은 이미 프로젝트에서 사용 중입니다."));
+    }
+    Ok(manifest)
+}
+
+fn update_unit_dependency(
+    root: &Path,
+    original: &str,
+    edit: Result<(), String>,
+) -> Result<(), String> {
+    if let Err(err) = edit.and_then(|()| run_cargo_update_workspace(root)) {
+        let path = Path::new("app/Cargo.toml");
+        ensure_no_symlink_along(root, path)?;
+        if !fs::read(root.join(path)).is_ok_and(|bytes| bytes == original.as_bytes()) {
+            atomic_write(&root.join(path), original)
+                .map_err(|e| format!("{err}. app/Cargo.toml 복구 실패: {e}"))?;
+        }
+        return Err(err);
+    }
+    Ok(())
+}
+
+const CUSTOM_UNIT_LIB: &str = r#"pub fn run(input: &str) -> Result<String, String> {
+    let input = input.trim();
+    if input.is_empty() {
+        return Err("입력이 비어 있습니다.".to_string());
+    }
+    Ok(input.to_string())
+}
+"#;
+
+const CUSTOM_BLOCK_TEST: &str = r#"
+#[cfg(test)]
+mod tests {
+    use super::run;
+
+    #[test]
+    fn n1_빈_입력은_받지_않는다() {
+        assert!(run("   ").is_err());
+    }
+}
+"#;
+
+// 통로 통합 시험은 부품을 외부 크레이트 이름으로 호출한다.
+fn door_test_crate_name(name: &str) -> String {
+    match name {
+        "as" | "break" | "const" | "continue" | "else" | "enum" | "extern" | "false" | "fn"
+        | "for" | "if" | "impl" | "in" | "let" | "loop" | "match" | "mod" | "move" | "mut"
+        | "pub" | "ref" | "return" | "static" | "struct" | "trait" | "true" | "type" | "unsafe"
+        | "use" | "where" | "while" | "async" | "await" | "dyn" | "abstract" | "become" | "box"
+        | "do" | "final" | "gen" | "macro" | "override" | "priv" | "try" | "typeof" | "unsized"
+        | "virtual" | "yield" => format!("r#{name}"),
+        _ => name.to_owned(),
+    }
+}
+
+pub fn create_custom_unit(root: &Path, kind: &str, name: &str, doing: &str) -> Result<(), String> {
+    if !matches!(kind, "blocks" | "doors") || !validate_unit_name(name) {
+        return Err("올바른 블록 또는 통로 이름이 아닙니다.".to_string());
+    }
+    if matches!(name, "std" | "test")
+        || (kind == "doors" && matches!(name, "crate" | "self" | "super"))
+    {
+        return Err(format!(
+            "'{name}' 이름으로는 부품 시험을 컴파일할 수 없습니다. 다른 이름을 입력해 주세요."
+        ));
+    }
+    let rel = format!("{kind}/{name}");
+    ensure_no_symlink_along(root, Path::new(kind))?;
+    ensure_no_symlink_along(root, Path::new(&rel))?;
+    let unit_dir = root.join(&rel);
+    let manifest = manifest_for_new_unit(root, name)?;
+    fs::create_dir_all(root.join(kind)).map_err(|e| format!("폴더 생성 실패: {e}"))?;
+    fs::create_dir(&unit_dir).map_err(|e| format!("부품 폴더 생성 실패: {e}"))?;
+    let create = || {
+        let doing = match doing.trim() {
+            "" => "새 부품 설명",
+            text => text,
+        };
+        let card = format_card(
+            doing,
+            "글자 입력",
+            "처리 결과",
+            &[ForbiddenRule {
+                id: "N1".to_string(),
+                text: "빈 입력은 받지 않는다".to_string(),
+            }],
+        );
+        write_card_file(root, &rel, &card)?;
+        let package = format!(
+            "[package]\nname = \"{name}\"\nversion = \"0.1.0\"\nedition = \"2024\"\npublish = false\n"
+        );
+        write_project_file(root, &format!("{rel}/Cargo.toml"), &package)?;
+        let mut lib = CUSTOM_UNIT_LIB.to_string();
+        if kind == "blocks" {
+            lib.push_str(CUSTOM_BLOCK_TEST);
+        } else {
+            let crate_name = door_test_crate_name(name);
+            let test = format!(
+                r#"#[test]
+fn n1_빈_입력은_받지_않는다() {{
+    assert!({crate_name}::run("   ").is_err());
+}}
+"#
+            );
+            write_project_file(root, &format!("{rel}/tests/basic.rs"), &test)?;
+        }
+        write_project_file(root, &format!("{rel}/src/lib.rs"), &lib)?;
+        update_unit_dependency(root, &manifest, append_app_dependency(root, kind, name))
+    };
+    if let Err(err) = create() {
+        fs::remove_dir_all(unit_dir).map_err(|e| format!("{err}. 새 부품 폴더 정리 실패: {e}"))?;
+        return Err(err);
+    }
+    Ok(())
+}
+
+pub fn remove_unit(root: &Path, unit_rel: &str) -> Result<(), String> {
+    let parts = clean_rel_parts(unit_rel)?;
+    let [kind, name] = parts.as_slice() else {
+        return Err("올바른 부품 경로가 아닙니다.".to_string());
+    };
+    if !matches!(kind.as_str(), "blocks" | "doors")
+        || !validate_unit_name(name)
+        || unit_rel != format!("{kind}/{name}")
+    {
+        return Err("올바른 부품 경로가 아닙니다.".to_string());
+    }
+    ensure_no_symlink_along(root, Path::new(unit_rel))?;
+    let unit_dir = root.join(unit_rel);
+    if !unit_dir.is_dir() {
+        return Err("제거할 부품 폴더를 찾을 수 없습니다.".to_string());
+    }
+    let manifest = unit_change_manifest(root)?;
+    let staging = root.join(kind).join(format!(".remove-{name}"));
+    fs::create_dir(&staging).map_err(|e| format!("부품 임시 보관 폴더 생성 실패: {e}"))?;
+    let saved = staging.join(name);
+    if let Err(err) = fs::rename(&unit_dir, &saved) {
+        fs::remove_dir(&staging).map_err(|e| format!("{err}. 임시 폴더 정리 실패: {e}"))?;
+        return Err(format!("부품 폴더 이동 실패: {err}"));
+    }
+    if let Err(err) = update_unit_dependency(root, &manifest, remove_app_dependency(root, name)) {
+        fs::rename(&saved, &unit_dir)
+            .map_err(|e| format!("{err}. 부품 복구 실패 ({}): {e}", saved.display()))?;
+        fs::remove_dir(&staging).map_err(|e| format!("{err}. 임시 폴더 정리 실패: {e}"))?;
+        return Err(err);
+    }
+    fs::remove_dir_all(&staging).map_err(|e| {
+        format!("제거한 부품의 임시 폴더 정리 실패 ({}): {e}", staging.display())
+    })
 }
 
 fn read_run_output(mut pipe: impl Read) -> io::Result<String> {

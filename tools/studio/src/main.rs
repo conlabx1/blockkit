@@ -1,4 +1,4 @@
-use studio::http;
+use studio::{http, snapshot};
 
 use std::env;
 use std::net::TcpListener;
@@ -70,6 +70,7 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
+    let _ = snapshot::recover_interrupted_restore(&root);
     let listener = match bind_listener(requested_port) {
         Ok(l) => l,
         Err(err) => {

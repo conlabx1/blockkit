@@ -196,7 +196,7 @@ pub fn apply(root: &Path, id: &str) -> Result<String, String> {
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("설정 폴더 생성 실패: {e}"))?;
     }
-    fs::write(&target, format!("{}\n", spec.expected))
+    crate::project::atomic_write(&target, &format!("{}\n", spec.expected))
         .map_err(|e| format!("설정 파일 저장 실패: {e}"))?;
     Ok(spec.name.to_string())
 }

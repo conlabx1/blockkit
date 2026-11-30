@@ -290,21 +290,15 @@ pub fn add_unit(root: &Path, id: &str) -> Result<String, String> {
 
     let unit_rel = Path::new(entry.id);
     project::ensure_no_symlink_along(root, unit_rel)?;
+    project::manifest_for_new_unit(root, entry.name)?;
     let unit_dir = root.join(unit_rel);
-    if unit_dir.exists() {
-        return Err(format!("'{id}' 부품은 이미 프로젝트에 들어 있습니다."));
-    }
-
-    for path in ["app/Cargo.toml", "Cargo.toml", "Cargo.lock"] {
-        project::ensure_no_symlink_along(root, Path::new(path))?;
-    }
     for (rel, content) in entry.files {
         project::ensure_no_symlink_along(root, &unit_rel.join(rel))?;
         let target = unit_dir.join(rel);
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("폴더 생성 실패: {e}"))?;
         }
-        fs::write(&target, content).map_err(|e| format!("부품 파일 생성 실패: {e}"))?;
+        project::atomic_write(&target, content).map_err(|e| format!("부품 파일 생성 실패: {e}"))?;
     }
 
     project::append_app_dependency(root, entry.kind, entry.name)?;

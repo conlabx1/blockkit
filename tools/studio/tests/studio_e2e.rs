@@ -204,6 +204,116 @@ fn 부품_서랍의_모든_부품을_넣고_점검을_돌리면_실패_없이_�
 }
 
 #[test]
+fn 새_부품을_만들고_점검을_통과한_뒤_제거할_수_있다() {
+    let dir = clone_blockkit_project("custom_unit");
+    let server = TestServer::new(&dir);
+    let unit = dir.join("blocks/tax_calc");
+    let (status, body) = send_http(
+        &server,
+        "POST",
+        "/api/unit/create",
+        Some(r#"{"kind":"blocks","name":"tax_calc","doing":"세금 계산"}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let created: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(created["ok"], true);
+    let card = fs::read_to_string(unit.join("CARD.md")).expect("생성된 카드");
+    assert_eq!(project::parse_card(&card).0, "세금 계산");
+    assert_eq!(created["state"]["snapshots"][0]["label"], "unit_create");
+    assert_eq!(created["state"]["check"]["exit_code"], 2, "{body}");
+
+    let (status, body) = send_http(
+        &server,
+        "POST",
+        "/api/unit/remove",
+        Some(r#"{"unit_rel":"blocks/tax_calc"}"#),
+    );
+    assert_eq!(status, 200, "{body}");
+    let removed: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(removed["ok"], true);
+    assert!(!unit.exists());
+    let manifest = fs::read_to_string(dir.join("app/Cargo.toml")).unwrap();
+    assert!(!manifest.contains("tax_calc ="));
+    assert_eq!(removed["state"]["snapshots"][0]["label"], "unit_remove");
+    assert_eq!(removed["state"]["check"]["exit_code"], 2, "{body}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 부품_이름이_패키지_설정과_같아도_해당_의존성만_추가하고_제거한다() {
+    let dir = clone_blockkit_project("unit_name");
+    let manifest = dir.join("app/Cargo.toml");
+    let original = fs::read_to_string(&manifest).unwrap();
+    project::create_custom_unit(&dir, "doors", "name", " ").unwrap();
+    let updated = fs::read_to_string(&manifest).unwrap();
+    assert!(updated.contains(r#"name = { path = "../doors/name" }"#));
+    assert!(dir.join("doors/name/tests/basic.rs").is_file());
+    let card = fs::read_to_string(dir.join("doors/name/CARD.md")).unwrap();
+    assert_eq!(project::parse_card(&card).0, "새 부품 설명");
+    assert!(project::create_custom_unit(&dir, "blocks", "name", "").is_err());
+    assert!(!dir.join("blocks/name").exists());
+    let dev_dependencies = "\n[dev-dependencies]\n";
+    let same_dependency = "  name = { path = \"../doors/name\" }\n";
+    fs::write(&manifest, format!("{updated}{dev_dependencies}{same_dependency}")).unwrap();
+    project::remove_unit(&dir, "doors/name").unwrap();
+    assert_eq!(fs::read_to_string(manifest).unwrap(), format!("{original}{dev_dependencies}"));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 통로_이름이_rust_예약어여도_금지_사항_시험이_실행된다() {
+    let dir = clone_blockkit_project("keyword_door");
+    project::create_custom_unit(&dir, "doors", "type", "").unwrap();
+    let check = project::run_check(&dir, true);
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(check.exit_code, 2, "{}", check.raw_output);
+}
+
+#[test]
+fn 시험을_컴파일할_수_없는_부품_이름은_생성_전에_거절한다() {
+    let dir = clone_blockkit_project("reserved_crate");
+    for (kind, name) in [("blocks", "std"), ("doors", "test"), ("doors", "self")] {
+        assert!(project::create_custom_unit(&dir, kind, name, "").is_err(), "{name}");
+        assert!(!dir.join(kind).join(name).exists());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 다른_종류의_사용자_부품과_이름이_겹치면_서랍_부품을_추가하지_않는다() {
+    let dir = clone_blockkit_project("catalog_name");
+    project::create_custom_unit(&dir, "blocks", "clock", "").unwrap();
+    let manifest = dir.join("app/Cargo.toml");
+    let original = fs::read(&manifest).unwrap();
+
+    assert!(catalog::add_unit(&dir, "doors/clock").is_err());
+    assert!(!dir.join("doors/clock").exists());
+    assert!(dir.join("blocks/clock/CARD.md").is_file());
+    assert_eq!(fs::read(manifest).unwrap(), original);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 부품_연결_갱신에_실패하면_기존_부품과_의존성을_보존한다() {
+    let dir = clone_blockkit_project("unit_rollback");
+    let manifest = dir.join("app/Cargo.toml");
+    let original = fs::read(&manifest).unwrap();
+    let source = dir.join("blocks/greet/src/lib.rs");
+    let contents = fs::read(&source).unwrap();
+    let lock = fs::read(dir.join("Cargo.lock")).unwrap();
+    fs::write(dir.join("Cargo.toml"), "[workspace").unwrap();
+
+    assert!(project::create_custom_unit(&dir, "blocks", "tax_calc", "").is_err());
+    assert!(!dir.join("blocks/tax_calc").exists());
+    assert_eq!(fs::read(&manifest).unwrap(), original);
+    assert!(project::remove_unit(&dir, "blocks/greet").is_err());
+    assert_eq!(fs::read(source).unwrap(), contents);
+    assert_eq!(fs::read(manifest).unwrap(), original);
+    assert_eq!(fs::read(dir.join("Cargo.lock")).unwrap(), lock);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn 스냅샷을_저장하고_되돌리면_이전_내용으로_복원된다() {
     let dir = clone_blockkit_project("undo");
     let card_path = dir.join("blocks/greet/CARD.md");
@@ -218,6 +328,77 @@ fn 스냅샷을_저장하고_되돌리면_이전_내용으로_복원된다() {
     let restored = fs::read_to_string(&card_path).expect("복원된 카드 읽기");
     let _ = fs::remove_dir_all(&dir);
     assert_eq!(restored, original);
+}
+
+#[test]
+fn 중단된_복원_백업이_남아_있으면_시작_시_자동으로_원본을_복구한다() {
+    let dir = clone_blockkit_project("interrupted_restore");
+    let card = dir.join("blocks/greet/CARD.md");
+    let manifest = dir.join("Cargo.toml");
+    let original_card = fs::read(&card).unwrap();
+    let original_manifest = fs::read(&manifest).unwrap();
+    let backup = dir.join(".blockkit-snapshots/.restore-backup-test");
+    fs::create_dir_all(&backup).unwrap();
+    fs::rename(dir.join("blocks"), backup.join("blocks")).unwrap();
+    fs::rename(&manifest, backup.join("Cargo.toml")).unwrap();
+    fs::write(backup.join("Cargo.lock"), "백업에만 있는 내용").unwrap();
+    let current_lock = fs::read(dir.join("Cargo.lock")).unwrap();
+
+    assert_eq!(snapshot::recover_interrupted_restore(&dir), Ok(true));
+    assert_eq!(fs::read(card).unwrap(), original_card);
+    assert_eq!(fs::read(manifest).unwrap(), original_manifest);
+    assert_eq!(fs::read(dir.join("Cargo.lock")).unwrap(), current_lock);
+    assert!(!backup.exists());
+
+    fs::create_dir(&backup).unwrap();
+    fs::write(backup.join("Cargo.lock"), "이미 복구한 백업").unwrap();
+    assert_eq!(snapshot::recover_interrupted_restore(&dir), Ok(false));
+    assert_eq!(fs::read(dir.join("Cargo.lock")).unwrap(), current_lock);
+    assert!(!backup.exists());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn 중단된_복원_백업과_그_안의_링크를_거부한다() {
+    use std::os::unix::fs::symlink;
+
+    let dir = make_temp_dir("restore_backup_link");
+    let outside = dir.join("external");
+    let backup = dir.join(".blockkit-snapshots/.restore-backup-test");
+    fs::create_dir(&outside).unwrap();
+    fs::write(outside.join("Cargo.toml"), "원본").unwrap();
+    fs::create_dir(backup.parent().unwrap()).unwrap();
+    symlink(&outside, &backup).unwrap();
+    assert!(snapshot::recover_interrupted_restore(&dir).is_err());
+    assert!(!dir.join("Cargo.toml").exists());
+
+    fs::remove_file(&backup).unwrap();
+    fs::create_dir_all(backup.join("blocks/greet")).unwrap();
+    symlink(outside.join("Cargo.toml"), backup.join("blocks/greet/CARD.md")).unwrap();
+    assert!(snapshot::recover_interrupted_restore(&dir).is_err());
+    assert!(!dir.join("blocks").exists());
+    assert_eq!(fs::read_to_string(outside.join("Cargo.toml")).unwrap(), "원본");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 진행_중인_복원의_백업은_다른_공방이_가져가지_않는다() {
+    let dir = make_temp_dir("active_restore");
+    let base = dir.join(".blockkit-snapshots");
+    let backup = base.join(".restore-backup-test");
+    fs::create_dir_all(&backup).unwrap();
+    fs::write(backup.join("Cargo.toml"), "원본").unwrap();
+    let lock = fs::File::create(base.join(".restore.lock")).unwrap();
+    lock.lock().unwrap();
+    assert_eq!(snapshot::recover_interrupted_restore(&dir), Ok(false));
+    assert!(backup.join("Cargo.toml").is_file());
+    assert!(!dir.join("Cargo.toml").exists());
+
+    drop(lock);
+    assert_eq!(snapshot::recover_interrupted_restore(&dir), Ok(true));
+    assert_eq!(fs::read_to_string(dir.join("Cargo.toml")).unwrap(), "원본");
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -404,22 +585,6 @@ fn http_서버는_외부_출처와_일반_텍스트_쓰기를_거부한다() {
 }
 
 #[test]
-fn 외부_ollama_주소는_요청_전에_거부한다() {
-    let dir = make_temp_dir("ollama_url");
-    let server = TestServer::new(&dir);
-    fs::write(dir.join("check"), "touch check_ran\n").unwrap();
-    let body = json!({"provider":"ollama","ollama_url":"https://evil.example","message":"안녕하세요"});
-    let (status, response) = send_http(&server, "POST", "/api/chat", Some(&body.to_string()));
-    assert_eq!(status, 400);
-    let result: Value = serde_json::from_str(&response).unwrap();
-    assert_eq!(result["ok"], false);
-    assert_eq!(result["error"], true);
-    assert!(result["reply"].as_str().is_some_and(|msg| msg.contains("127.0.0.1")));
-    assert!(!dir.join("check_ran").exists());
-    fs::remove_dir_all(dir).unwrap();
-}
-
-#[test]
 fn 앱이_큰_출력을_먼저_쓰고_표준입력을_읽어도_끝까지_실행된다() {
     let dir = make_temp_dir("run_pipes");
     fs::create_dir(dir.join("src")).unwrap();
@@ -468,7 +633,9 @@ fn 스냅샷_복사가_실패하면_현재_소스와_매니페스트가_복구�
         assert_eq!(fs::read_to_string(dir.join(name)).unwrap(), "현재 내용");
     }
     assert!(!dir.join("doors").exists());
-    assert_eq!(fs::read_dir(base).unwrap().count(), 1);
+    assert!(base.join(&snap.id).is_dir());
+    assert!(base.join(".restore.lock").is_file());
+    assert_eq!(fs::read_dir(base).unwrap().count(), 2);
     fs::remove_dir_all(dir).unwrap();
 }
 

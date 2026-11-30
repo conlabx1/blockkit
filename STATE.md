@@ -294,6 +294,14 @@
    - 검증된 것:
      - `cargo test --locked --manifest-path tools/studio/Cargo.toml` 단위 5개·통합 14개(총 19개) 전부 통과, clippy 경고 0, `./check --offline` 실패 0·종료 코드 2, `diff-auditor` 최종 감사 PASS.
    - 미검증: 실제 브라우저 화면에서 Antigravity 가 파일을 고치는 동안 3초 폴링이 갱신되는 모습의 육안 확인.
+16. 2026-11-30 공방 하네스 전용 전환(내장 AI 제거), 부품 추가·제거, 비정상 종료·접속 중지 보호 추가(`run-worker.sh` Codex 구현 → `diff-auditor` 감사).
+   - 바뀐 것:
+     - 부품 추가·제거: `project.rs` 에 `create_custom_unit`·`remove_unit`·`remove_app_dependency` 를 넣고 `http.rs` (`POST /api/unit/create`·`/api/unit/remove`) 와 `ui.rs` (`+ 새 부품 만들기` 폼, 부품 서랍 빼기 버튼, 약속 카드 제거 버튼) 를 연결했다. 실패 시 의존성과 폴더를 자동 롤백한다.
+     - 내장 AI 제거: 하네스 동시 사용 전제에 맞춰 `ai.rs`, `/api/chat`, `/api/models`, `/api/proposal/apply`, 채팅 UI·AI 설정 모달을 제거하고 2열 공방 화면으로 정리했다.
+     - 비정상 종료·접속 중지 보호: `project.rs` `atomic_write`(임시 파일 `sync_all` 후 `rename`) 를 모든 파일 쓰기에 적용하고, `snapshot.rs` `recover_interrupted_restore` 를 `main.rs` 시작 시 호출해 복원 중 강제 종료된 잔여 백업을 자동 복구하게 했으며, `ui.rs` 에 `localStorage` 초안 자동 보관·초안 버리기·`beforeunload` 경고·서버 연결 끊김 배너와 자동 재연결을 넣었다.
+   - 검증된 것:
+     - `cargo test --locked --manifest-path tools/studio/Cargo.toml` 단위 3개·통합 22개(총 25개) 전부 통과, clippy 경고 0, `./check --offline` 실패 0·종료 코드 2, `diff-auditor` 최종 감사 PASS. 실제 실행 파일로 중단된 복원 자동 복구 확인.
+   - 미검증: 실제 브라우저 화면에서의 육안 확인.
 
 ## 명령
 
