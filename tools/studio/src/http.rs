@@ -1,4 +1,4 @@
-use crate::{ai, catalog, project, snapshot, ui};
+use crate::{ai, catalog, harness, project, snapshot, ui};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -29,6 +29,7 @@ pub fn build_state_json(root: &Path, check_opt: Option<project::CheckResult>) ->
         "check": project::check_to_json(&check),
         "snapshots": snapshots,
         "catalog": catalog_items,
+        "harnesses": harness::status(root),
         "env_keys": ai::env_key_status(),
     })
 }
@@ -236,6 +237,23 @@ pub fn handle_connection(mut stream: TcpStream, root: &Path) {
                 &mut stream,
                 200,
                 &json!({ "ok": true, "added": title, "state": state }),
+            );
+        }
+        ("POST", "/api/harness/setup") => {
+            let payload = match parse_json_body(&body) {
+                Ok(v) => v,
+                Err(e) => return send_err(&mut stream, 400, &e),
+            };
+            let id = payload.get("id").and_then(Value::as_str).unwrap_or("");
+            let name = match harness::apply(root, id) {
+                Ok(n) => n,
+                Err(e) => return send_err(&mut stream, 400, &e),
+            };
+            let state = build_state_json(root, None);
+            send_json(
+                &mut stream,
+                200,
+                &json!({ "ok": true, "harness": name, "state": state }),
             );
         }
         ("POST", "/api/undo") => {

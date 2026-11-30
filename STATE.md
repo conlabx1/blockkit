@@ -279,6 +279,14 @@
      - `cargo test --locked --manifest-path tools/studio/Cargo.toml` 4개 E2E 시험 전부 통과(틀 파일·경로 이탈 쓰기 차단, 부품 서랍 3종을 임시 사본에 추가 후 `./check --offline` 통과 확인, 스냅샷 저장/되돌리기 복원, 실제 HTTP 서버 `/`, `/api/state`, `/api/run`, `/api/card/save`, `/api/undo` 동작 확인).
      - `tools/studio` 와 `tools/check` 엄격한 clippy 경고 0, `./check --offline` 실패 0·종료 코드 2, `./studio --no-open --port 0` 실서버 기동 후 `curl` 로 HTML·JSON 응답 확인.
    - 미검증: 실제 API 키를 넣은 외부 AI 모델 응답 품질과 브라우저 대화형 화면에서의 더치페이 계산기 완주 시범.
+14. 2026-11-30 공방 「하네스 세팅」 선택지 추가 및 Antigravity 훅 계약 테스트(사용자 「하네스가 쓸수 있게 세팅하는것도 선택지에 넣자. 일단 안티그라비티 테스트는 여기서 하고」).
+   - 바뀐 것:
+     - `tools/studio/src/harness.rs`: Antigravity(`.agents/hooks.json`), Claude Code(`.claude/settings.json`), Codex(`.codex/hooks.json`), Hermes(`~/.hermes/config.yaml` 견본) 상태 진단(`status`)과 표준 세팅 적용(`apply`)을 구현했다.
+     - `tools/studio/src/http.rs`·`ui.rs`: `GET /api/state` 에 `harnesses` 를 싣고 `POST /api/harness/setup` 을 추가했으며, 오른쪽 「하네스 세팅」 탭과 AI 설정 모달 안내 버튼을 더했다.
+   - 검증된 것:
+     - Antigravity 훅 계약 테스트(임시 사본의 `.agents/` 폴더에서 `.agents/hooks.json` 에 적힌 `PreToolUse`·`Stop` 명령을 실제 실행): `write_file` 틀 파일(`tools/check/src/main.rs`) 수정·`run_command`(`rm -rf check`) 차단(`decision: deny`), 블록 파일 수정 통과(빈 출력), 정상 사본 `Stop` 통과(`stop`), 깨진 카드 `Stop` 되돌림(`continue`), `continuationActive: true` 일 때 재차단 방지(`stop`) 6개 시나리오 전부 통과.
+     - `cargo test --locked --manifest-path tools/studio/Cargo.toml` 5개(새 시험 `하네스_세팅_api가_빠진_훅_설정을_복원하고_점검을_통과시킨다` 포함) 전부 통과, clippy 경고 0, `./check --offline` 실패 0·종료 코드 2.
+   - 미검증: Claude Code·Codex 실제 대화 세션에서의 시범 사용(사용자이 외부 세션에서 진행 예정).
 
 ## 명령
 

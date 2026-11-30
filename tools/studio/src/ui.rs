@@ -178,6 +178,7 @@ details.raw-log pre{white-space:pre-wrap;background:#f5efe6;padding:8px;border-r
         <button class="tab active" data-tab="card">약속 카드</button>
         <button class="tab" data-tab="run">실행해 보기</button>
         <button class="tab" data-tab="history">되돌리기 기록</button>
+        <button class="tab" data-tab="harness">하네스 세팅</button>
       </div>
     </div>
     <div class="col-body">
@@ -213,6 +214,11 @@ details.raw-log pre{white-space:pre-wrap;background:#f5efe6;padding:8px;border-r
         <p style="margin:0 0 8px;font-size:12.5px;color:var(--muted)">고치기 전 상태로 언제든 돌아갈 수 있어요.</p>
         <div id="snapshotList"></div>
       </div>
+
+      <div id="panelHarness" style="display:none">
+        <p style="margin:0 0 8px;font-size:12.5px;color:var(--muted)">Antigravity, Claude Code, Codex, Hermes 같은 외부 도구에서 이 프로젝트를 열어 쓸 때 필요한 안전장치(훅·지킴이)를 한 번에 맞춥니다.</p>
+        <div id="harnessList"></div>
+      </div>
     </div>
   </section>
 </div>
@@ -221,6 +227,10 @@ details.raw-log pre{white-space:pre-wrap;background:#f5efe6;padding:8px;border-r
   <div class="modal">
     <h3>AI 모델 연결 설정</h3>
     <p style="margin:0 0 10px;font-size:12.5px;color:var(--muted)">입력한 키는 이 브라우저 화면에서만 임시로 쓰이며 파일에 저장되지 않습니다.</p>
+    <div style="margin:0 0 10px;padding:8px 10px;border-radius:8px;background:#faf6ef;border:1px solid var(--line);font-size:12px;display:flex;align-items:center;justify-content:space-between;gap:8px">
+      <span>외부 하네스(Antigravity·Claude Code·Codex·Hermes)로 쓰고 싶다면</span>
+      <button type="button" class="soft" id="btnGoHarness" style="padding:5px 9px;font-size:12px;white-space:nowrap">하네스 세팅 보기</button>
+    </div>
     <label class="field">AI 종류</label>
     <select id="cfgProvider">
       <option value="anthropic">Claude (Anthropic)</option>
@@ -285,6 +295,7 @@ function renderState(data){
   renderCatalog(data.catalog||[]);
   renderUnitSelect(data.units||[]);
   renderSnapshots(data.snapshots||[]);
+  renderHarnesses(data.harnesses||[]);
   updateAiBadge();
 }
 
@@ -389,6 +400,47 @@ function renderSnapshots(snaps){
   });
 }
 
+function renderHarnesses(items){
+  const box = document.getElementById('harnessList');
+  if(!items.length){ box.innerHTML = ''; return; }
+  const labelMap = {ready:'세팅 완료', missing:'설정 없음', modified:'내용 다름', manual:'직접 복사'};
+  const clsMap = {ready:'ok', missing:'fail', modified:'skip', manual:'skip'};
+  box.innerHTML = items.map(h=>{
+    const actionBtn = h.can_apply
+      ? `<button class="${h.status==='ready'?'soft':'primary'}" data-happly="${esc(h.id)}">${h.status==='ready'?'표준 세팅 다시 적용':'세팅 적용'}</button>`
+      : `<button class="soft" data-hcopy="${esc(h.id)}">설정 복사</button>`;
+    const pre = h.can_apply ? '' : `<pre style="margin:6px 0 0;padding:8px;background:#f5efe6;border:1px solid var(--line);border-radius:6px;font-size:11px;overflow:auto">${esc(h.snippet)}</pre>`;
+    return `<div style="border:1px solid var(--line);border-radius:10px;padding:10px;margin-bottom:8px;background:#faf6ef">
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px">
+        <strong style="font-size:13.5px">${esc(h.name)}</strong>
+        <span class="gate-pill ${clsMap[h.status]||'skip'}">${labelMap[h.status]||esc(h.status)}</span>
+      </div>
+      <div style="font-size:11.5px;color:var(--muted);margin-top:3px">위치: ${esc(h.file)}</div>
+      <p style="margin:6px 0 8px;font-size:12.5px;line-height:1.4">${esc(h.guide)}</p>
+      ${pre}
+      <div style="margin-top:8px">${actionBtn}</div>
+    </div>`;
+  }).join('');
+  box.querySelectorAll('[data-happly]').forEach(b=>{
+    b.onclick = async ()=>{
+      b.disabled = true;
+      try{
+        const res = await api('/api/harness/setup', {id: b.dataset.happly});
+        renderState(res.state);
+        toast(res.harness + ' 세팅을 적용했습니다.');
+      }catch(e){ toast(e.message); b.disabled = false; }
+    };
+  });
+  box.querySelectorAll('[data-hcopy]').forEach(b=>{
+    b.onclick = async ()=>{
+      const item = (appState.data?.harnesses||[]).find(x=>x.id === b.dataset.hcopy);
+      if(!item) return;
+      try{ await navigator.clipboard.writeText(item.snippet); toast('설정을 클립보드에 복사했습니다.'); }
+      catch(_){ toast('클립보드 복사에 실패했습니다. 아래 내용을 직접 복사해 주세요.'); }
+    };
+  });
+}
+
 function updateAiBadge(){
   const names = {anthropic:'Claude', gemini:'Gemini', openai:'OpenAI', ollama:'Ollama'};
   document.getElementById('aiProviderBadge').textContent = names[appState.ai.provider] || appState.ai.provider;
@@ -470,16 +522,22 @@ document.getElementById('btnRunApp').onclick = async ()=>{
   }catch(e){ out.textContent = e.message; }
 };
 
+function switchTab(name){
+  document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('active', x.dataset.tab===name));
+  document.getElementById('panelCard').style.display = name==='card'?'block':'none';
+  document.getElementById('panelRun').style.display = name==='run'?'block':'none';
+  document.getElementById('panelHistory').style.display = name==='history'?'block':'none';
+  document.getElementById('panelHarness').style.display = name==='harness'?'block':'none';
+}
+
 document.querySelectorAll('.tab').forEach(t=>{
-  t.onclick = ()=>{
-    document.querySelectorAll('.tab').forEach(x=>x.classList.remove('active'));
-    t.classList.add('active');
-    const name = t.dataset.tab;
-    document.getElementById('panelCard').style.display = name==='card'?'block':'none';
-    document.getElementById('panelRun').style.display = name==='run'?'block':'none';
-    document.getElementById('panelHistory').style.display = name==='history'?'block':'none';
-  };
+  t.onclick = ()=> switchTab(t.dataset.tab);
 });
+
+document.getElementById('btnGoHarness').onclick = ()=>{
+  document.getElementById('aiModal').classList.remove('open');
+  switchTab('harness');
+};
 
 document.querySelectorAll('.quick-chip').forEach(c=>{
   c.onclick = ()=>{ document.getElementById('chatInput').value = c.dataset.prompt; };

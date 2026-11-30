@@ -221,3 +221,39 @@ fn http_서버가_상태_조회_카드_저장_실행_되돌리기_요청을_처�
     let _ = fs::remove_dir_all(&dir);
     assert_eq!(after_undo, orig_card);
 }
+
+#[test]
+fn 하네스_세팅_api가_빠진_훅_설정을_복원하고_점검을_통과시킨다() {
+    let dir = clone_blockkit_project("harness");
+    let hooks_path = dir.join(".agents/hooks.json");
+    fs::remove_file(&hooks_path).expect("hooks.json 삭제");
+
+    let listener = TcpListener::bind("127.0.0.1:0").expect("임시 포트 바인딩");
+    let addr = listener.local_addr().expect("포트 확인");
+    let root_clone = dir.clone();
+
+    thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let r = root_clone.clone();
+            thread::spawn(move || http::handle_connection(stream, &r));
+        }
+    });
+
+    let (st_before, before_body) = send_http(addr, "GET", "/api/state", None);
+    assert_eq!(st_before, 200);
+    let before_json: Value = serde_json::from_str(&before_body).expect("JSON 파싱");
+    assert_eq!(before_json["state"]["check"]["exit_code"], 1);
+
+    let (st_apply, apply_body) = send_http(
+        addr,
+        "POST",
+        "/api/harness/setup",
+        Some(r#"{"id":"antigravity"}"#),
+    );
+    assert_eq!(st_apply, 200);
+    let apply_json: Value = serde_json::from_str(&apply_body).expect("apply JSON");
+    let _ = fs::remove_dir_all(&dir);
+
+    assert_eq!(apply_json["ok"], true);
+    assert_eq!(apply_json["state"]["check"]["exit_code"], 2);
+}
