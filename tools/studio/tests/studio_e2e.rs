@@ -4,7 +4,6 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{SystemTime, UNIX_EPOCH};
 use studio::{catalog, http, project, snapshot};
@@ -20,23 +19,24 @@ fn make_temp_dir(tag: &str) -> PathBuf {
     dir
 }
 
-fn copy_dir_filtered(src: &Path, dst: &Path, skip_names: &[&str]) {
+fn write_workspace(root: &Path, manifest: &str) {
+    fs::create_dir_all(root.join("app")).unwrap();
+    fs::write(root.join("Cargo.toml"), manifest).unwrap();
+}
+
+fn copy_project_dir(src: &Path, dst: &Path) {
     fs::create_dir_all(dst).expect("폴더 생성");
     for entry in fs::read_dir(src).expect("폴더 읽기").flatten() {
         let name = entry.file_name();
-        let name_str = name.to_string_lossy();
-        if skip_names.iter().any(|s| *s == name_str) {
+        if name == "target" {
             continue;
         }
         let Ok(ft) = entry.file_type() else {
             continue;
         };
-        if ft.is_symlink() {
-            continue;
-        }
         let to = dst.join(&name);
         if ft.is_dir() {
-            copy_dir_filtered(&entry.path(), &to, skip_names);
+            copy_project_dir(&entry.path(), &to);
         } else if ft.is_file() {
             fs::copy(entry.path(), to).expect("파일 복사");
         }
@@ -52,14 +52,10 @@ fn clone_blockkit_project(tag: &str) -> PathBuf {
 
     for dir in ["app", "blocks", "doors", ".claude", ".codex", ".agents"] {
         if src_root.join(dir).is_dir() {
-            copy_dir_filtered(&src_root.join(dir), &dst.join(dir), &["target"]);
+            copy_project_dir(&src_root.join(dir), &dst.join(dir));
         }
     }
-    copy_dir_filtered(
-        &src_root.join("tools/check"),
-        &dst.join("tools/check"),
-        &["target"],
-    );
+    copy_project_dir(&src_root.join("tools/check"), &dst.join("tools/check"));
     for file in [
         "Cargo.toml",
         "Cargo.lock",
@@ -80,7 +76,7 @@ struct TestServer {
     root: PathBuf,
     listener: Option<TcpListener>,
     addr: SocketAddr,
-    write_lock: Arc<Mutex<()>>,
+    context: http::AppContext,
 }
 
 impl TestServer {
@@ -100,24 +96,23 @@ impl TestServer {
             root: root.to_owned(),
             listener,
             addr,
-            write_lock: Arc::default(),
+            context: http::AppContext::default(),
         }
     }
 
     fn exchange(&self, request: &str) -> String {
-        let lock = Arc::clone(&self.write_lock);
         thread::scope(|scope| {
             if let Some(listener) = &self.listener {
                 let client = TcpStream::connect(self.addr).expect("서버 연결");
                 let (server, _) = listener.accept().expect("연결 수락");
-                scope.spawn(|| http::handle_connection(server, &self.root, lock));
+                scope.spawn(|| http::handle_connection(server, &self.root, &self.context));
                 return exchange_request(client, request);
             }
-            // TCP 포트를 열 수 없는 환경에서도 같은 HTTP 처리기에 요청 전체를 전달한다.
             #[cfg(unix)]
             {
                 let (client, server) = std::os::unix::net::UnixStream::pair().expect("소켓 쌍");
-                scope.spawn(|| http::handle_http(server, &self.root, self.addr.port(), lock));
+                scope.spawn(|| http::handle_http(server, &self.root, self.addr.port(), &self.context,
+                    std::os::unix::net::UnixStream::set_read_timeout));
                 exchange_request(client, request)
             }
             #[cfg(not(unix))]
@@ -157,6 +152,124 @@ fn parse_response(raw: &str) -> (u16, String) {
 }
 
 #[test]
+fn 모든_조회에서_로컬_host를_한_번만_허용한다() {
+    let dir = make_temp_dir("get_host");
+    let server = TestServer::new(&dir);
+    fs::write(dir.join("check"), "touch check_ran\n").unwrap();
+    for path in ["/api/state", "/", "/api/watch"] {
+        for host in [
+            "Host: other.example\r\n".to_string(),
+            String::new(),
+            format!("Host: {0}\r\nHost: {0}\r\n", server.addr),
+        ] {
+            let request = format!("GET {path} HTTP/1.1\r\n{host}\r\n");
+            assert_eq!(parse_response(&server.exchange(&request)).0, 403);
+        }
+    }
+    assert!(!dir.join("check_ran").exists());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 다른_프로세스의_프로젝트_잠금이_풀려야_복구와_점검을_실행한다() {
+    let dir = make_temp_dir("studio_lock");
+    let base = dir.join(".blockkit-snapshots");
+    let backup = base.join(".restore-backup-test");
+    fs::create_dir_all(&backup).unwrap();
+    fs::write(backup.join("Cargo.toml"), "original").unwrap();
+    fs::write(dir.join("check"), "touch check_ran\n").unwrap();
+    let lock = fs::File::create(base.join(".studio.lock")).unwrap();
+    lock.lock().unwrap();
+    let server = TestServer::new(&dir);
+    let child = std::process::Command::new(env!("CARGO_BIN_EXE_studio"))
+        .arg("--root").arg(&dir)
+        .arg("--port").arg(server.addr.port().to_string())
+        .arg("--no-open").stderr(std::process::Stdio::piped())
+        .spawn().unwrap();
+
+    assert_eq!(send_http(&server, "POST", "/api/check", None).0, 503);
+    let output = child.wait_with_output().unwrap();
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("다른 공방"));
+    assert!(!dir.join("Cargo.toml").exists());
+    assert!(!dir.join("check_ran").exists());
+
+    lock.unlock().unwrap();
+    assert_eq!(send_http(&server, "POST", "/api/check", None).0, 200);
+    assert_eq!(fs::read_to_string(dir.join("Cargo.toml")).unwrap(), "original");
+    assert!(dir.join("check_ran").is_file());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 상태_조회는_동일한_점검_결과를_재사용하고_변경과_수동_점검을_반영한다() {
+    let dir = make_temp_dir("check_cache");
+    fs::write(dir.join("check"), "echo ran >> calls\nmkdir -p target\ncp calls target/check.html\ncat calls\n").unwrap();
+    write_workspace(&dir, "[workspace]");
+    fs::create_dir_all(dir.join("blocks/greet")).unwrap();
+    fs::write(dir.join("blocks/greet/CARD.md"), "one").unwrap();
+    let server = TestServer::new(&dir);
+    let state = |method, path, data| {
+        let (status, body) = send_http(&server, method, path, data);
+        assert_eq!(status, 200, "{body}");
+        serde_json::from_str::<Value>(&body).unwrap()["state"]["check"]["raw_output"].clone()
+    };
+    let get = || state("GET", "/api/state", None);
+    assert_eq!(get(), "ran\n");
+    assert_eq!(get(), "ran\n");
+    fs::write(dir.join("blocks/greet/CARD.md"), "changed").unwrap();
+    assert_eq!(get(), "ran\n".repeat(2));
+    assert_eq!(state("POST", "/api/check", None), "ran\n".repeat(3));
+    assert_eq!(get(), "ran\n".repeat(3));
+    let save = r#"{"unit_rel":"blocks/greet","raw_card":"saved"}"#;
+    assert_eq!(state("POST", "/api/card/save", Some(save)), "ran\n".repeat(4));
+    assert_eq!(get(), "ran\n".repeat(4));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 서랍_부품_연결이_실패하면_새_폴더와_의존성_변경을_되돌린다() {
+    let dir = clone_blockkit_project("catalog_rollback");
+    let manifest = fs::read(dir.join("app/Cargo.toml")).unwrap();
+    let lock = fs::read(dir.join("Cargo.lock")).unwrap();
+    fs::write(dir.join("Cargo.toml"), "[workspace").unwrap();
+    assert!(catalog::add_unit(&dir, "doors/clock").is_err());
+    assert!(!dir.join("doors/clock").exists());
+    assert_eq!(fs::read(dir.join("app/Cargo.toml")).unwrap(), manifest);
+    assert_eq!(fs::read(dir.join("Cargo.lock")).unwrap(), lock);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 하네스_교체는_이전_파일을_매번_보관하고_공방_편집을_제한한다() {
+    let dir = make_temp_dir("harness_backup");
+    for (name, rel) in [
+        ("antigravity", ".agents/hooks.json"),
+        ("claude", ".claude/settings.json"),
+        ("codex", ".codex/hooks.json"),
+    ] {
+        let target = dir.join(rel);
+        fs::create_dir(target.parent().unwrap()).unwrap();
+        for old in ["first", "second"] {
+            fs::write(&target, old).unwrap();
+            studio::harness::apply(&dir, name).unwrap();
+        }
+        let mut backups: Vec<_> = fs::read_dir(dir.join(".blockkit-snapshots")).unwrap()
+            .map(|entry| entry.unwrap().path().join(rel))
+            .filter_map(|path| fs::read_to_string(path).ok())
+            .collect();
+        backups.sort();
+        assert_eq!(backups, ["first", "second"]);
+    }
+    let config: Value = serde_json::from_slice(&fs::read(dir.join(".claude/settings.json")).unwrap()).unwrap();
+    let deny = config["permissions"]["deny"].as_array().unwrap();
+    for rule in ["Edit(/studio)", "Edit(/tools/studio/**)"] {
+        assert!(deny.contains(&json!(rule)));
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn 아키텍처_지도가_조립_흐름과_부품_연결선_및_역할_그룹을_추출한다() {
     let dir = clone_blockkit_project("architecture");
     let flow = "app/src/flows/demo_flow.rs";
@@ -174,7 +287,7 @@ fn 아키텍처_지도가_조립_흐름과_부품_연결선_및_역할_그룹을
     let state = &response["state"];
     let map = &state["architecture"];
     assert!(map["flows"].as_array().expect("조립 흐름").contains(
-        &json!({"id":flow, "name":"demo_flow", "uses":["blocks/greet"]})
+        &json!({"id":flow, "name":"demo_flow", "uses":["blocks/greet"], "unlinked":true})
     ));
     assert!(map["edges"].as_array().expect("연결선").contains(
         &json!({"from":flow, "to":"blocks/greet"})
@@ -186,6 +299,58 @@ fn 아키텍처_지도가_조립_흐름과_부품_연결선_및_역할_그룹을
     let input = units.iter().find(|u| u["rel"] == "doors/input").unwrap();
     assert_eq!(input["role"], "외부 연결");
     assert_eq!(input["group"], "공통");
+}
+
+#[test]
+fn 조립_연결은_main의_모듈_선언과_실제_참조를_확인한다() {
+    let dir = make_temp_dir("flow_links");
+    fs::create_dir_all(dir.join("app/src/flows")).unwrap();
+    for stem in ["declared", "referred", "orphan"] {
+        fs::write(dir.join(format!("app/src/flows/{stem}.rs")), "").unwrap();
+    }
+    let main = dir.join("app/src/main.rs");
+    let flags = || {
+        let map = project::scan_architecture(&dir, &[]);
+        map["flows"].as_array().unwrap().iter().map(|flow| (
+            flow["name"].as_str().unwrap().to_owned(), flow["unlinked"].as_bool().unwrap(),
+        )).collect::<std::collections::BTreeMap<_, _>>()
+    };
+    fs::write(&main, "mod flows { mod declared; } fn main() { flows::referred::run(); } // flows::orphan\n").unwrap();
+    let linked = flags();
+    assert!(!linked["main"]);
+    assert!(!linked["declared"]);
+    assert!(!linked["referred"]);
+    assert!(linked["orphan"]);
+    fs::write(&main, "/* mod flows; */ fn main() { println!(\"mod declared; flows::orphan\"); }").unwrap();
+    let linked = flags();
+    assert!(linked["declared"]);
+    assert!(linked["orphan"]);
+    fs::write(&main, "mod flows; mod other { mod orphan; } fn main() {}").unwrap();
+    assert!(flags()["declared"]);
+    fs::write(dir.join("app/src/flows/mod.rs"), "pub mod declared; mod nested { pub mod child; }").unwrap();
+    fs::create_dir(dir.join("app/src/flows/nested")).unwrap();
+    fs::write(dir.join("app/src/flows/nested/child.rs"), "").unwrap();
+    let linked = flags();
+    assert!(!linked["mod"]);
+    assert!(!linked["declared"]);
+    assert!(!linked["child"]);
+    assert!(linked["orphan"]);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn 링크_카드를_통해_프로젝트_밖_내용을_읽지_않는다() {
+    use std::os::unix::fs::symlink;
+    let dir = make_temp_dir("linked_card");
+    let outside = make_temp_dir("outside_card");
+    fs::create_dir_all(dir.join("blocks/example")).unwrap();
+    fs::write(outside.join("CARD.md"), "외부 카드").unwrap();
+    symlink(outside.join("CARD.md"), dir.join("blocks/example/CARD.md")).unwrap();
+    symlink(&outside, dir.join("doors")).unwrap();
+    assert!(project::scan_units(&dir).is_empty());
+    fs::remove_dir_all(dir).unwrap();
+    fs::remove_dir_all(outside).unwrap();
 }
 
 #[test]
@@ -388,6 +553,52 @@ fn 부품_연결_갱신에_실패하면_기존_부품과_의존성을_보존한�
 }
 
 #[test]
+fn 중단된_부품_제거는_부품과_두_매니페스트의_변경_전_상태를_복원한다() {
+    let dir = clone_blockkit_project("recover_unit");
+    let unit = dir.join("blocks/greet");
+    let staging = dir.join("blocks/.remove-greet");
+    let app = dir.join("app/Cargo.toml");
+    let lock = dir.join("Cargo.lock");
+    let original_app = fs::read_to_string(&app).unwrap();
+    let original_lock = fs::read_to_string(&lock).unwrap();
+    let original_code = fs::read(unit.join("src/lib.rs")).unwrap();
+    for old_lock in [Some(original_lock.as_str()), None] {
+        fs::create_dir(&staging).unwrap();
+        fs::write(staging.join(".manifests.json"), json!([original_app, old_lock]).to_string()).unwrap();
+        fs::rename(&unit, staging.join("greet")).unwrap();
+        fs::write(&app, "변경된 매니페스트").unwrap();
+        fs::write(&lock, "변경된 잠금 파일").unwrap();
+        assert!(project::recover_interrupted_removals(&dir).unwrap());
+        assert_eq!(fs::read_to_string(&app).unwrap(), original_app);
+        assert_eq!(fs::read_to_string(&lock).ok().as_deref(), old_lock);
+        assert_eq!(fs::read(unit.join("src/lib.rs")).unwrap(), original_code);
+        assert!(!staging.exists());
+        assert!(!project::recover_interrupted_removals(&dir).unwrap());
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 이전_부품_제거_기록은_의존성이_남으면_복원하고_빠졌으면_잠금을_갱신한다() {
+    let dir = clone_blockkit_project("legacy_removal");
+    let unit = dir.join("doors/input");
+    let staging = dir.join("doors/.remove-input");
+    fs::create_dir(&staging).unwrap();
+    fs::rename(&unit, staging.join("input")).unwrap();
+    assert!(project::recover_interrupted_removals(&dir).unwrap());
+    assert!(unit.join("CARD.md").is_file());
+    assert!(!staging.exists());
+    fs::create_dir(&staging).unwrap();
+    fs::rename(&unit, staging.join("input")).unwrap();
+    project::remove_app_dependency(&dir, "input").unwrap();
+    assert!(project::recover_interrupted_removals(&dir).unwrap());
+    assert!(!staging.exists());
+    assert!(!unit.exists());
+    assert!(!fs::read_to_string(dir.join("Cargo.lock")).unwrap().contains("name = \"input\""));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn 스냅샷을_저장하고_되돌리면_이전_내용으로_복원된다() {
     let dir = clone_blockkit_project("undo");
     let card_path = dir.join("blocks/greet/CARD.md");
@@ -400,8 +611,12 @@ fn 스냅샷을_저장하고_되돌리면_이전_내용으로_복원된다() {
 
     snapshot::restore(&dir, Some(&snap.id)).expect("되돌리기 성공");
     let restored = fs::read_to_string(&card_path).expect("복원된 카드 읽기");
-    let _ = fs::remove_dir_all(&dir);
     assert_eq!(restored, original);
+    let history = snapshot::list(&dir);
+    assert_eq!(history[0].label, "before_undo");
+    snapshot::restore(&dir, Some(&history[0].id)).expect("복원 직전 내용으로 되돌리기");
+    assert_eq!(fs::read_to_string(card_path).unwrap(), changed);
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -411,23 +626,35 @@ fn 중단된_복원_백업이_남아_있으면_시작_시_자동으로_원본을
     let manifest = dir.join("Cargo.toml");
     let original_card = fs::read(&card).unwrap();
     let original_manifest = fs::read(&manifest).unwrap();
+    let app = fs::read(dir.join("app/src/main.rs")).unwrap();
+    let door = fs::read(dir.join("doors/input/src/lib.rs")).unwrap();
     let backup = dir.join(".blockkit-snapshots/.restore-backup-test");
     fs::create_dir_all(&backup).unwrap();
-    fs::rename(dir.join("blocks"), backup.join("blocks")).unwrap();
+    for name in ["blocks", "doors", "app"] {
+        fs::rename(dir.join(name), backup.join(name)).unwrap();
+    }
     fs::rename(&manifest, backup.join("Cargo.toml")).unwrap();
-    fs::write(backup.join("Cargo.lock"), "백업에만 있는 내용").unwrap();
-    let current_lock = fs::read(dir.join("Cargo.lock")).unwrap();
+    fs::rename(dir.join("Cargo.lock"), backup.join("Cargo.lock")).unwrap();
+    let original_lock = fs::read(backup.join("Cargo.lock")).unwrap();
+    fs::create_dir_all(card.parent().unwrap()).unwrap();
+    fs::write(&card, "중간에 복원된 카드").unwrap();
+    fs::write(dir.join("blocks/partial"), "중간 상태").unwrap();
+    fs::create_dir(dir.join("app")).unwrap();
+    fs::write(dir.join("app/partial"), "중간 상태").unwrap();
+    fs::write(dir.join("Cargo.lock"), "중간에 복원된 잠금 파일").unwrap();
 
     assert_eq!(snapshot::recover_interrupted_restore(&dir), Ok(true));
     assert_eq!(fs::read(card).unwrap(), original_card);
     assert_eq!(fs::read(manifest).unwrap(), original_manifest);
-    assert_eq!(fs::read(dir.join("Cargo.lock")).unwrap(), current_lock);
+    assert_eq!(fs::read(dir.join("app/src/main.rs")).unwrap(), app);
+    assert_eq!(fs::read(dir.join("doors/input/src/lib.rs")).unwrap(), door);
+    assert_eq!(fs::read(dir.join("Cargo.lock")).unwrap(), original_lock);
+    assert!(!dir.join("blocks/partial").exists());
+    assert!(!dir.join("app/partial").exists());
     assert!(!backup.exists());
 
-    fs::create_dir(&backup).unwrap();
-    fs::write(backup.join("Cargo.lock"), "이미 복구한 백업").unwrap();
     assert_eq!(snapshot::recover_interrupted_restore(&dir), Ok(false));
-    assert_eq!(fs::read(dir.join("Cargo.lock")).unwrap(), current_lock);
+    assert_eq!(fs::read(dir.join("Cargo.lock")).unwrap(), original_lock);
     assert!(!backup.exists());
     fs::remove_dir_all(dir).unwrap();
 }
@@ -453,6 +680,120 @@ fn 중단된_복원_백업과_그_안의_링크를_거부한다() {
     assert!(snapshot::recover_interrupted_restore(&dir).is_err());
     assert!(!dir.join("blocks").exists());
     assert_eq!(fs::read_to_string(outside.join("Cargo.toml")).unwrap(), "원본");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 원본을_되돌리는_도중_다시_종료돼도_남은_파일과_원래_없던_항목을_복구한다() {
+    let dir = make_temp_dir("resume_rollback");
+    let backup = dir.join(".blockkit-snapshots/.restore-backup");
+    fs::create_dir_all(backup.join(".displaced/blocks")).unwrap();
+    fs::create_dir_all(backup.join(".displaced/doors")).unwrap();
+    fs::create_dir_all(backup.join(".absent/app")).unwrap();
+    fs::create_dir_all(backup.join("doors")).unwrap();
+    fs::create_dir_all(dir.join("blocks")).unwrap();
+    fs::create_dir(dir.join("app")).unwrap();
+    fs::write(dir.join("blocks/value"), "되돌린 원본").unwrap();
+    fs::write(backup.join("doors/value"), "통로 원본").unwrap();
+    fs::write(dir.join("app/value"), "중간에 생긴 앱").unwrap();
+    fs::write(dir.join("Cargo.toml"), "아직 옮기지 않은 원본").unwrap();
+    assert_eq!(snapshot::recover_interrupted_restore(&dir), Ok(true));
+    assert_eq!(fs::read_to_string(dir.join("blocks/value")).unwrap(), "되돌린 원본");
+    assert_eq!(fs::read_to_string(dir.join("doors/value")).unwrap(), "통로 원본");
+    assert_eq!(fs::read_to_string(dir.join("Cargo.toml")).unwrap(), "아직 옮기지 않은 원본");
+    assert!(!dir.join("app").exists());
+    assert!(!backup.exists());
+    assert_eq!(snapshot::recover_interrupted_restore(&dir), Ok(false));
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 완료된_복원의_백업을_정리하다_종료돼도_복원한_파일을_유지한다() {
+    let dir = make_temp_dir("finished_restore");
+    let finished = dir.join(".blockkit-snapshots/.restore-finished");
+    fs::create_dir_all(&finished).unwrap();
+    fs::write(finished.join("Cargo.toml"), "정리하다 남은 옛 설정").unwrap();
+    fs::write(dir.join("Cargo.toml"), "복원된 설정").unwrap();
+    assert_eq!(snapshot::recover_interrupted_restore(&dir), Ok(false));
+    assert_eq!(fs::read_to_string(dir.join("Cargo.toml")).unwrap(), "복원된 설정");
+    assert!(!finished.exists());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 이전_복원기가_백업_정리_도중_종료된_경우_준비_폴더로_옮긴_원본까지_복구한다() {
+    let dir = make_temp_dir("legacy_cleanup");
+    let backup = dir.join(".blockkit-snapshots/.restore-backup");
+    let staged = backup.join(".staged");
+    fs::create_dir_all(&staged).unwrap();
+    for name in ["blocks", "doors", "app"] {
+        fs::create_dir(dir.join(name)).unwrap();
+        fs::write(dir.join(name).join("value"), "복원본").unwrap();
+        fs::create_dir(backup.join(name)).unwrap();
+        fs::write(backup.join(name).join("value"), "원본").unwrap();
+    }
+    for name in ["Cargo.toml", "Cargo.lock"] {
+        fs::write(dir.join(name), "복원본").unwrap();
+        fs::write(backup.join(name), "원본").unwrap();
+    }
+    fs::rename(backup.join("blocks"), staged.join("blocks")).unwrap();
+    assert_eq!(snapshot::recover_interrupted_restore(&dir), Ok(true));
+    for name in ["blocks/value", "doors/value", "app/value", "Cargo.toml", "Cargo.lock"] {
+        assert_eq!(fs::read_to_string(dir.join(name)).unwrap(), "원본", "{name}");
+    }
+    assert!(!backup.exists());
+    fs::create_dir_all(backup.join(".legacy-cleanup")).unwrap();
+    fs::create_dir(&staged).unwrap();
+    fs::rename(dir.join("blocks"), backup.join("blocks")).unwrap();
+    fs::rename(dir.join("doors"), staged.join("doors")).unwrap();
+    fs::rename(dir.join("app"), backup.join("app")).unwrap();
+    for name in ["blocks", "doors", "app"] {
+        fs::create_dir(dir.join(name)).unwrap();
+        fs::write(dir.join(name).join("value"), "복원본").unwrap();
+    }
+    for name in ["Cargo.toml", "Cargo.lock"] {
+        fs::rename(dir.join(name), backup.join(name)).unwrap();
+        fs::write(dir.join(name), "복원본").unwrap();
+    }
+    assert_eq!(snapshot::recover_interrupted_restore(&dir), Ok(true));
+    for name in ["blocks/value", "doors/value", "app/value", "Cargo.toml", "Cargo.lock"] {
+        assert_eq!(fs::read_to_string(dir.join(name)).unwrap(), "원본", "{name}");
+    }
+    assert!(!backup.exists());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 이전_복원의_준비_파일과_정리_중인_원본을_구분할_수_없으면_둘_다_보존한다() {
+    let dir = make_temp_dir("legacy_uncertain");
+    let backup = dir.join(".blockkit-snapshots/.restore-backup");
+    let staged = backup.join(".staged");
+    fs::create_dir_all(staged.join("app")).unwrap();
+    fs::create_dir(dir.join("app")).unwrap();
+    fs::write(dir.join("app/value"), "프로젝트에 있는 파일").unwrap();
+    fs::write(staged.join("app/value"), "준비 폴더에 있는 파일").unwrap();
+    assert!(snapshot::recover_interrupted_restore(&dir).is_err());
+    assert_eq!(fs::read_to_string(dir.join("app/value")).unwrap(), "프로젝트에 있는 파일");
+    assert_eq!(fs::read_to_string(staged.join("app/value")).unwrap(), "준비 폴더에 있는 파일");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 복원_직전_없던_잠금_파일도_되돌릴_수_있고_앱이_없으면_이전_기록으로_살린다() {
+    let dir = clone_blockkit_project("restore_missing");
+    let snap = snapshot::create(&dir, "saved").unwrap();
+    let original_lock = fs::read(dir.join("Cargo.lock")).unwrap();
+    fs::remove_file(dir.join("Cargo.lock")).unwrap();
+    snapshot::restore(&dir, Some(&snap.id)).unwrap();
+    assert_eq!(fs::read(dir.join("Cargo.lock")).unwrap(), original_lock);
+    snapshot::restore(&dir, None).unwrap();
+    assert!(!dir.join("Cargo.lock").exists());
+
+    let count = snapshot::list(&dir).len();
+    fs::remove_dir_all(dir.join("app")).unwrap();
+    snapshot::restore(&dir, Some(&snap.id)).unwrap();
+    assert!(dir.join("app/src/main.rs").is_file());
+    assert_eq!(snapshot::list(&dir).len(), count);
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -575,6 +916,7 @@ fn 동시에_저장한_카드의_각_내용이_기록된다() {
     let dir = make_temp_dir("parallel_saves");
     let server = TestServer::new(&dir);
     let card_path = Path::new("blocks/greet/CARD.md");
+    write_workspace(&dir, "[workspace]");
     fs::create_dir_all(dir.join(card_path.parent().unwrap())).unwrap();
     fs::write(dir.join(card_path), "original").unwrap();
     fs::write(dir.join("check"), "exit 0\n").unwrap();
@@ -638,7 +980,15 @@ fn 감시는_프로젝트_파일의_변경을_찾고_점검은_실행하지_않�
     fs::write(dir.join("target/other.html"), "other").unwrap();
     assert_eq!(watch(), touched);
     fs::remove_file(dir.join("target/check.html")).unwrap();
-    assert_ne!(watch(), touched);
+    let without_unit = watch();
+    assert_ne!(without_unit, touched);
+    fs::create_dir(dir.join("blocks/empty")).unwrap();
+    let empty_unit = watch();
+    assert_ne!(empty_unit, without_unit);
+    #[cfg(unix)] {
+        std::os::unix::fs::symlink("missing", dir.join("blocks/empty/CARD.md")).unwrap();
+        assert_ne!(watch(), empty_unit);
+    }
     assert!(!dir.join("check_ran").exists());
     fs::remove_dir_all(dir).unwrap();
 }
@@ -663,12 +1013,19 @@ fn http_서버는_외부_출처와_일반_텍스트_쓰기를_거부한다() {
     fs::remove_dir_all(dir).unwrap();
 }
 
-#[test]
-fn 앱이_큰_출력을_먼저_쓰고_표준입력을_읽어도_끝까지_실행된다() {
-    let dir = make_temp_dir("run_pipes");
+fn run_test_app(tag: &str, source: &str, stdin: &str) -> project::RunResult {
+    let dir = make_temp_dir(tag);
     fs::create_dir(dir.join("src")).unwrap();
     fs::write(dir.join("Cargo.toml"), "[package]\nname='app'\nversion='0.1.0'\nedition='2024'\n").unwrap();
-    fs::write(dir.join("src/main.rs"), r#"
+    fs::write(dir.join("src/main.rs"), source).unwrap();
+    let result = project::run_app(&dir, &[], stdin);
+    fs::remove_dir_all(dir).unwrap();
+    result
+}
+
+#[test]
+fn 앱이_큰_출력을_먼저_쓰고_표준입력을_읽어도_끝까지_실행된다() {
+    let source = r#"
         use std::io::{self, Read, Write};
         fn main() {
             io::stdout().write_all(&vec![b'o'; 262144]).unwrap();
@@ -677,13 +1034,31 @@ fn 앱이_큰_출력을_먼저_쓰고_표준입력을_읽어도_끝까지_실행
             io::stdin().read_to_string(&mut input).unwrap();
             print!("{}", input.len());
         }
-    "#).unwrap();
-    let result = project::run_app(&dir, &[], &"i".repeat(262144));
-    fs::remove_dir_all(dir).unwrap();
+    "#;
+    let result = run_test_app("run_pipes", source, &"i".repeat(262144));
     assert!(!result.timed_out);
     assert_eq!(result.exit_code, 0);
     assert_eq!(result.stdout, format!("{}262144", "o".repeat(262144)));
     assert_eq!(result.stderr, "e".repeat(262144));
+}
+
+#[test]
+fn 실행_출력을_각각_한도까지만_담고_남은_출력도_끝까지_읽는다() {
+    let source = r#"
+        use std::io::{self, Write};
+        fn main() {
+            io::stdout().write_all(&vec![b'o'; 3 * 1024 * 1024]).unwrap();
+            io::stderr().write_all(&vec![b'e'; 3 * 1024 * 1024]).unwrap();
+        }
+    "#;
+    let result = run_test_app("run_output_limit", source, "");
+    assert_eq!(result.exit_code, 0);
+    assert!(!result.timed_out);
+    for (output, byte) in [(result.stdout, "o"), (result.stderr, "e")] {
+        let (capture, suffix) = output.split_once('\n').expect("출력 생략 안내");
+        assert_eq!(capture, byte.repeat(1024 * 1024));
+        assert_eq!(suffix, "...(출력이 1MB를 넘어 잘렸습니다)");
+    }
 }
 
 #[test]
@@ -721,6 +1096,7 @@ fn 스냅샷_복사가_실패하면_현재_소스와_매니페스트가_복구�
 #[test]
 fn 메타데이터가_불완전한_스냅샷은_되돌리기_목록에서_제외된다() {
     let dir = make_temp_dir("snapshot_meta");
+    write_workspace(&dir, "원본");
     let saved = snapshot::create(&dir, "valid").unwrap();
     let base = dir.join(".blockkit-snapshots");
     for (id, meta) in [
@@ -730,7 +1106,7 @@ fn 메타데이터가_불완전한_스냅샷은_되돌리기_목록에서_제외
         ("mismatch", Some(r#"{"id":"wrong","created_at_ms":5,"label":"valid"}"#)),
     ] {
         let path = base.join(id);
-        fs::create_dir(&path).unwrap();
+        write_workspace(&path, "원본");
         if let Some(meta) = meta {
             fs::write(path.join("meta.json"), meta).unwrap();
         }
@@ -738,6 +1114,55 @@ fn 메타데이터가_불완전한_스냅샷은_되돌리기_목록에서_제외
     let listed = snapshot::list(&dir);
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].id, saved.id);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 스냅샷에_앱이나_워크스페이스_설정이_없으면_목록과_복원에서_제외한다() {
+    let dir = clone_blockkit_project("snapshot_incomplete");
+    let base = dir.join(".blockkit-snapshots");
+    let manifest = fs::read(dir.join("Cargo.toml")).unwrap();
+    let app = fs::read(dir.join("app/src/main.rs")).unwrap();
+    for name in ["app", "Cargo.toml"] {
+        let snap = snapshot::create(&dir, "saved").unwrap();
+        let item = base.join(&snap.id).join(name);
+        if name == "app" {
+            fs::remove_dir_all(&item).unwrap();
+        } else {
+            fs::remove_file(&item).unwrap();
+        }
+        assert!(snapshot::list(&dir).is_empty(), "{name}");
+        assert!(snapshot::restore(&dir, Some(&snap.id)).is_err());
+        if name == "app" {
+            fs::write(&item, "폴더 자리에 파일").unwrap();
+        } else {
+            fs::create_dir(&item).unwrap();
+        }
+        assert!(snapshot::list(&dir).is_empty(), "{name}");
+        assert!(snapshot::restore(&dir, Some(&snap.id)).is_err());
+        assert_eq!(fs::read(dir.join("Cargo.toml")).unwrap(), manifest);
+        assert_eq!(fs::read(dir.join("app/src/main.rs")).unwrap(), app);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 스냅샷_보관_한도에서_가장_오래된_기록을_복원하고_다시_되돌린다() {
+    let dir = make_temp_dir("snapshot_retention");
+    write_workspace(&dir, "설정");
+    for version in 0..20 {
+        fs::write(dir.join("app/value"), version.to_string()).unwrap();
+        snapshot::create(&dir, "save").unwrap();
+    }
+    let oldest = snapshot::list(&dir).last().unwrap().id.clone();
+    fs::write(dir.join("app/value"), "복원 직전").unwrap();
+    assert_eq!(snapshot::restore(&dir, Some(&oldest)).unwrap().id, oldest);
+    assert_eq!(fs::read_to_string(dir.join("app/value")).unwrap(), "0");
+    let history = snapshot::list(&dir);
+    assert_eq!(history.len(), 20);
+    assert_eq!(history[0].label, "before_undo");
+    snapshot::restore(&dir, None).unwrap();
+    assert_eq!(fs::read_to_string(dir.join("app/value")).unwrap(), "복원 직전");
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -749,7 +1174,7 @@ fn 링크로_연결한_스냅샷_루트와_개별_기록을_거부한다() {
     let dir = make_temp_dir("snapshot_link");
     let outside = dir.join("external");
     let external_snap = outside.join("linked");
-    fs::create_dir_all(&external_snap).unwrap();
+    write_workspace(&external_snap, "설정");
     let meta = r#"{"id":"linked","created_at_ms":1,"label":"valid"}"#;
     fs::write(external_snap.join("meta.json"), meta).unwrap();
     let base = dir.join(".blockkit-snapshots");
@@ -765,7 +1190,7 @@ fn 링크로_연결한_스냅샷_루트와_개별_기록을_거부한다() {
     assert!(snapshot::list(&dir).is_empty());
     assert!(snapshot::restore(&dir, Some("linked")).is_err());
     fs::remove_file(base.join("linked")).unwrap();
-    fs::create_dir(base.join("linked")).unwrap();
+    write_workspace(&base.join("linked"), "설정");
     symlink(external_snap.join("meta.json"), base.join("linked/meta.json")).unwrap();
     assert!(snapshot::list(&dir).is_empty());
     fs::remove_dir_all(dir).unwrap();

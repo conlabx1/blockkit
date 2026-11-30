@@ -289,19 +289,23 @@ pub fn add_unit(root: &Path, id: &str) -> Result<String, String> {
         .ok_or_else(|| format!("부품 서랍에 '{id}' 항목이 없습니다."))?;
 
     let unit_rel = Path::new(entry.id);
-    project::ensure_no_symlink_along(root, unit_rel)?;
-    project::manifest_for_new_unit(root, entry.name)?;
+    let original = project::prepare_new_unit(root, unit_rel, entry.name)?;
     let unit_dir = root.join(unit_rel);
-    for (rel, content) in entry.files {
-        project::ensure_no_symlink_along(root, &unit_rel.join(rel))?;
-        let target = unit_dir.join(rel);
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent).map_err(|e| format!("폴더 생성 실패: {e}"))?;
+    let install = || {
+        for (rel, content) in entry.files {
+            project::ensure_no_symlink_along(root, &unit_rel.join(rel))?;
+            let target = unit_dir.join(rel);
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).map_err(|e| format!("폴더 생성 실패: {e}"))?;
+            }
+            project::atomic_write(&target, content).map_err(|e| format!("부품 파일 생성 실패: {e}"))?;
         }
-        project::atomic_write(&target, content).map_err(|e| format!("부품 파일 생성 실패: {e}"))?;
+        let edit = project::append_app_dependency(root, entry.kind, entry.name);
+        project::update_unit_dependency(root, &original, edit)
+    };
+    if let Err(err) = install() {
+        fs::remove_dir_all(&unit_dir).map_err(|e| format!("{err}. 부품 폴더 정리 실패: {e}"))?;
+        return Err(err);
     }
-
-    project::append_app_dependency(root, entry.kind, entry.name)?;
-    project::run_cargo_update_workspace(root)?;
     Ok(entry.title.to_string())
 }

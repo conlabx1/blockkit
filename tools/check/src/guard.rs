@@ -4,10 +4,10 @@ use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
-const LOCKED_FILES: [&str; 3] = ["check", "rust-toolchain.toml", "rust-toolchain"];
-const LOCKED_DIRS: [&str; 5] = ["tools/check", ".cargo", ".codex", ".claude", ".agents"];
+const LOCKED_FILES: [&str; 4] = ["check", "studio", "rust-toolchain.toml", "rust-toolchain"];
+const LOCKED_DIRS: [&str; 6] = ["tools/check", "tools/studio", ".cargo", ".codex", ".claude", ".agents"];
 const HOLDERS: [&str; 2] = ["tools", ""];
-const BUILT: &str = "tools/check/target";
+const BUILT: [&str; 2] = ["tools/check/target", "tools/studio/target"];
 const WRITERS: [&str; 24] = [
     "rm", "rmdir", "unlink", "mv", "cp", "ln", "tee", "sed", "gsed", "perl", "dd", "chmod", "chown", "chflags", "xattr", "truncate", "touch", "install",
     "rsync", "ditto", "patch", "shred", "mkdir", "trash",
@@ -31,13 +31,17 @@ const MOST: usize = 256;
 const DEEPEST: usize = 8;
 const MOST_PATH_BYTES: usize = 2_000_000;
 
+fn built(rel: &str) -> bool {
+    BUILT.iter().any(|dir| rel == *dir || rel.starts_with(&format!("{dir}/")))
+}
+
 fn locked(rel: &str) -> bool {
     let nested = format!("/{rel}/");
-    LOCKED_FILES.contains(&rel) || LOCKED_DIRS.iter().any(|dir| nested.contains(&format!("/{dir}/"))) && !(rel == BUILT || rel.starts_with(&format!("{BUILT}/")))
+    LOCKED_FILES.contains(&rel) || LOCKED_DIRS.iter().any(|dir| nested.contains(&format!("/{dir}/"))) && !built(rel)
 }
 
 fn locked_top(rel: &str) -> bool {
-    LOCKED_FILES.contains(&rel) || LOCKED_DIRS.iter().any(|dir| rel == *dir || rel.starts_with(&format!("{dir}/"))) && !(rel == BUILT || rel.starts_with(&format!("{BUILT}/")))
+    LOCKED_FILES.contains(&rel) || LOCKED_DIRS.iter().any(|dir| rel == *dir || rel.starts_with(&format!("{dir}/"))) && !built(rel)
 }
 
 fn holds_locked(rel: &str) -> bool {
@@ -87,7 +91,7 @@ fn hit(rel: &str) -> Option<String> {
             return Some(fixed);
         }
         let inside = |item: &&&str| {
-            !rel.starts_with(&format!("{BUILT}/"))
+            !built(rel)
                 && rel.split('/').collect::<Vec<_>>().windows(item.split('/').count()).any(|window| {
                     let head = window.join("/");
                     head.contains(['*', '?']) && glob(head.as_bytes(), item.as_bytes())
@@ -845,7 +849,9 @@ mod tests {
     fn 틀_파일을_바꾸는_셸_명령은_막는다() {
         for command in [
             "echo x > check",
+            "echo x > studio",
             "echo x >> ./tools/check/src/gates.rs",
+            "echo x >> ./tools/studio/src/main.rs",
             "sed -i '' s/a/b/ tools/check/src/scan.rs",
             "cp other check",
             "rm -rf tools",
@@ -1185,6 +1191,8 @@ mod tests {
             "cat check",
             "rm -rf tools/check/target",
             "rm -rf tools/check/target/*",
+            "rm -rf tools/studio/target",
+            "rm -rf tools/studio/target/*",
             "git commit -m \"fix \\\"check\\\" (rm check)\"",
             "cp blocks/greet/src/lib.rs /tmp/x",
             "~/.cargo/bin/cargo build",

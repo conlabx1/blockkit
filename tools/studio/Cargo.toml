@@ -4,8 +4,6 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 
-# 스튜디오는 프로젝트 워크스페이스와 분리해 둔다.
-# 프로젝트의 Cargo.toml 과 Cargo.lock 이 바뀌어도 스튜디오의 빌드 설정은 영향을 받지 않는다.
 [workspace]
 
 [dependencies]

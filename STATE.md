@@ -318,6 +318,15 @@
    - 검증된 것:
      - `tools/studio` 단위 5개·통합 24개(총 29개) 통과, 엄격한 clippy 경고 0, `./check --offline` 실패 0·종료 코드 2, `diff-auditor` 최종 감사 PASS. 모의 DOM 에서 층 배치·연결선·필터·초안 복원·이스케이프 확인.
    - 미검증: 실제 브라우저 화면에서의 육안 확인.
+19. 2026-11-30 3중 정밀 점검(Codex·Claude·`security-auditor`) 발견 사항 15건 일괄 수정, 주석 제거·코드 정리(`tools/studio/` Codex 구현 → `diff-auditor` 감사).
+   - 바뀐 것:
+     - 틀 보호 강화(`tools/check/src/guard.rs`, `gates.rs`, `tests/gates.rs`, `.claude/settings.json`, `AGENTS.md`): `studio` 와 `tools/studio/` 를 잠금 목록(10개)에 추가하고 `tools/studio/target` 을 빌드 예외로 두었으며, 숨김 경로 심볼릭 링크(`.blockkit-snapshots` 등) 차단과 `tools/studio/Cargo.lock` 의존성 감사를 더했다.
+     - 공방 보안·안정성(`tools/studio/`): GET 포함 전체 메서드 Host 검증, 지문 기반 점검 결과 캐시, 32개 연결 상한·헤더 전체 기한, `.studio.lock` 프로세스 간 잠금, `CARD.md` 심볼릭 링크 거부, `run_app` 1MB 출력 상한, 스냅샷 완전성 검사·`before_undo` 자동 백업·중단된 복원 일관 복구, 부품·서랍 롤백 및 하네스 백업, 빌딩 UI(로비 검색·NFC 정규화·최대값+1 규칙 번호·시나리오 인자·Hermes 안내·미연결 흐름 배지)를 반영하고 불필요한 주석을 전부 제거했다.
+   - 검증된 것:
+     - `tools/check`: 단위 40개·관문 65개 전부 통과, 엄격한 clippy 경고 0.
+     - `tools/studio`: 단위 9개·통합 41개(총 50개) 전부 통과, 엄격한 clippy 경고 0.
+     - `./check --offline` 실패 0·종료 코드 2, `diff-auditor` 최종 감사 PASS.
+   - 미검증: 실제 브라우저 화면에서의 육안 확인.
 
 ## 명령
 

@@ -1,11 +1,31 @@
-use studio::{http, snapshot};
+use studio::http;
 
 use std::env;
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
+
+const MAX_CONNECTIONS: usize = 32;
+
+struct ConnectionGuard(Arc<AtomicUsize>);
+
+impl ConnectionGuard {
+    fn acquire(active: &Arc<AtomicUsize>) -> Option<Self> {
+        active.try_update(Ordering::Relaxed, Ordering::Relaxed, |count| {
+            (count < MAX_CONNECTIONS).then_some(count + 1)
+        }).ok()?;
+        Some(Self(Arc::clone(active)))
+    }
+}
+
+impl Drop for ConnectionGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
 
 fn parse_args() -> Result<(PathBuf, Option<u16>, bool), String> {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -70,7 +90,10 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let _ = snapshot::recover_interrupted_restore(&root);
+    if let Err(err) = http::startup_recovery(&root) {
+        eprintln!("프로젝트를 열지 못했습니다: {err}");
+        return ExitCode::FAILURE;
+    }
     let listener = match bind_listener(requested_port) {
         Ok(l) => l,
         Err(err) => {
@@ -95,17 +118,41 @@ fn main() -> ExitCode {
     }
 
     let shared_root = Arc::new(root);
-    let write_lock = Arc::new(Mutex::new(()));
+    let context = Arc::new(http::AppContext::default());
+    let active = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
         let Ok(stream) = stream else {
             continue;
         };
+        let Some(guard) = ConnectionGuard::acquire(&active) else {
+            http::reject_busy(stream);
+            continue;
+        };
         let root_ref = Arc::clone(&shared_root);
-        let lock = Arc::clone(&write_lock);
-        thread::spawn(move || {
-            http::handle_connection(stream, &root_ref, lock);
-        });
+        let context = Arc::clone(&context);
+        if let Err(err) = thread::Builder::new().spawn(move || {
+            let _guard = guard;
+            http::handle_connection(stream, &root_ref, &context);
+        }) {
+            eprintln!("연결 처리 스레드 생성 실패: {err}");
+        }
     }
 
     ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 연결이_끝나면_한_자리가_다시_열린다() {
+        let active = Arc::new(AtomicUsize::new(0));
+        let mut guards: Vec<_> = (0..MAX_CONNECTIONS)
+            .map(|_| ConnectionGuard::acquire(&active).unwrap())
+            .collect();
+        assert!(ConnectionGuard::acquire(&active).is_none());
+        guards.pop();
+        assert!(ConnectionGuard::acquire(&active).is_some());
+    }
 }

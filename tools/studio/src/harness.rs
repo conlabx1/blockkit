@@ -1,3 +1,4 @@
+use crate::{project, snapshot};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::Path;
@@ -31,6 +32,8 @@ const CLAUDE_SETTINGS: &str = r#"{
     "deny": [
       "Edit(/check)",
       "Edit(/tools/check/**)",
+      "Edit(/studio)",
+      "Edit(/tools/studio/**)",
       "Edit(/.claude/settings.json)",
       "Edit(/rust-toolchain.toml)",
       "Edit(/rust-toolchain)",
@@ -146,10 +149,6 @@ const SPECS: &[HarnessSpec] = &[
     },
 ];
 
-fn normalize_json(raw: &str) -> Option<Value> {
-    serde_json::from_str::<Value>(raw).ok()
-}
-
 pub fn status(root: &Path) -> Value {
     let items: Vec<Value> = SPECS
         .iter()
@@ -158,15 +157,22 @@ pub fn status(root: &Path) -> Value {
                 "manual"
             } else {
                 let path = root.join(spec.file);
-                match fs::read_to_string(&path) {
-                    Ok(actual) => {
-                        let same = match (normalize_json(&actual), normalize_json(spec.expected)) {
-                            (Some(a), Some(b)) => a == b,
+                match project::ensure_no_symlink_along(root, Path::new(spec.file))
+                    .ok()
+                    .filter(|_| path.is_file())
+                    .and_then(|()| fs::read_to_string(&path).ok())
+                {
+                    Some(actual) => {
+                        let same = match (
+                            serde_json::from_str::<Value>(&actual),
+                            serde_json::from_str::<Value>(spec.expected),
+                        ) {
+                            (Ok(a), Ok(b)) => a == b,
                             _ => actual.trim() == spec.expected.trim(),
                         };
                         if same { "ready" } else { "modified" }
                     }
-                    Err(_) => "missing",
+                    None => "missing",
                 }
             };
             json!({
@@ -191,12 +197,34 @@ pub fn apply(root: &Path, id: &str) -> Result<String, String> {
     if !spec.can_apply {
         return Err("Hermes 설정은 내 홈 폴더(~/.hermes/config.yaml)에 직접 복사해 붙여 넣어야 합니다.".to_string());
     }
-    crate::project::ensure_no_symlink_along(root, Path::new(spec.file))?;
+    project::ensure_no_symlink_along(root, Path::new(spec.file))?;
     let target = root.join(spec.file);
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("설정 폴더 생성 실패: {e}"))?;
     }
-    crate::project::atomic_write(&target, &format!("{}\n", spec.expected))
-        .map_err(|e| format!("설정 파일 저장 실패: {e}"))?;
+    let contents = format!("{}\n", spec.expected);
+    match fs::symlink_metadata(&target) {
+        Ok(meta) if meta.is_file() => {
+            if meta.len() == contents.len() as u64
+                && fs::read(&target).is_ok_and(|bytes| bytes == contents.as_bytes())
+            {
+                return Ok(spec.name.to_string());
+            }
+            let base = Path::new(snapshot::SNAPSHOT_DIR);
+            project::ensure_no_symlink_along(root, base)?;
+            let base = root.join(base);
+            fs::create_dir_all(&base).map_err(|e| format!("설정 백업 폴더 생성 실패: {e}"))?;
+            let id = snapshot::unique_dir(&base, &format!("harness-{}", spec.id))?;
+            let backup = base.join(id).join(spec.file);
+            fs::create_dir_all(backup.parent().expect("하네스 설정 폴더"))
+                .and_then(|()| fs::copy(&target, &backup))
+                .and_then(|_| fs::File::options().write(true).open(&backup)?.sync_all())
+                .map_err(|e| format!("기존 설정 백업 실패: {e}"))?;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Ok(_) => return Err("설정 경로가 일반 파일이 아닙니다.".into()),
+        Err(e) => return Err(format!("기존 설정 확인 실패: {e}")),
+    }
+    project::atomic_write(&target, &contents).map_err(|e| format!("설정 파일 저장 실패: {e}"))?;
     Ok(spec.name.to_string())
 }

@@ -854,7 +854,8 @@ fn 프로젝트에_링크를_두면_실패한다() {
     fs::write(outside.join("loose.rs"), "pub const VALUE: u8 = 1;\n").unwrap();
     symlink(&outside, project.root.join("blocks/sample/linked")).unwrap();
     symlink(outside.join("loose.rs"), project.root.join("blocks/sample/src/extra.rs")).unwrap();
-    project.fails("카드", &["blocks/sample/linked: 링크입니다.", "blocks/sample/src/extra.rs: 링크입니다."]);
+    symlink(&outside, project.root.join(".blockkit-snapshots")).unwrap();
+    project.fails("카드", &["blocks/sample/linked: 링크입니다.", "blocks/sample/src/extra.rs: 링크입니다.", ".blockkit-snapshots: 링크입니다."]);
 }
 
 #[test]
@@ -911,7 +912,9 @@ fn 훅이나_잠금_승인_규칙이_빠지면_실패한다() {
     // 틀 자체의 파일은 승인을 묻는 것이 아니라 잠겨 있어야 한다. 승인만 물으면 「>」 덧쓰기가 묻지 않고 실행된다.
     let locked = [
         "Edit(/check)",
+        "Edit(/studio)",
         "Edit(/tools/check/**)",
+        "Edit(/tools/studio/**)",
         "Edit(/.claude/settings.json)",
         "Edit(/rust-toolchain.toml)",
         "Edit(/rust-toolchain)",
@@ -946,7 +949,7 @@ fn 훅이나_잠금_승인_규칙이_빠지면_실패한다() {
     let mut other = settings.clone();
     other["cleanupPeriodDays"] = json!("many");
     broken.push(other);
-    assert_eq!(broken.len(), 23);
+    assert_eq!(broken.len(), 25);
     for changed in broken {
         project.write(DEVICES, &changed.to_string());
         project.fails("장치", &[".claude/settings.json: 틀이 정한 내용과 다릅니다."]);

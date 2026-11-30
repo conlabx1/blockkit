@@ -25,9 +25,11 @@ const HOOK_COMMAND: &str = "sh \"${CLAUDE_PROJECT_DIR}/check\" --hook";
 /// 틀 자체의 파일. .claude/settings.json 의 permissions.deny 에 있어야 편집 도구와 터미널 명령(>, tee, sed, cp, mv, rm)이 이 파일을 고치지 못한다.
 /// 승인만 물으면 「편집 자동 허용」 모드에서 「>」 덧쓰기가 묻지 않고 실행된다. 틀은 이 설정이 적용되지 않는 상위 폴더에서 연 세션에서 고친다.
 /// rust-toolchain 과 .cargo 는 없어야 하는 파일이다. 생기면 점검 명령이 빌드되기 전에 컴파일러와 빌드 설정이 바뀐다.
-const DENY_RULES: [&str; 8] = [
+const DENY_RULES: [&str; 10] = [
     "Edit(/check)",
+    "Edit(/studio)",
     "Edit(/tools/check/**)",
+    "Edit(/tools/studio/**)",
     "Edit(/.claude/settings.json)",
     "Edit(/rust-toolchain.toml)",
     "Edit(/rust-toolchain)",
@@ -199,11 +201,10 @@ fn walk(root: &Path, rel: &str, out: &mut Vec<(String, Kind)>) {
     found.sort_by(|left, right| left.0.cmp(&right.0));
     for (name, kind) in found {
         let path = if rel.is_empty() { name } else { format!("{rel}/{name}") };
-        if SKIPPED.contains(&path.as_str()) {
-            continue;
-        }
         if kind.is_symlink() {
             out.push((path, Kind::Link));
+        } else if SKIPPED.contains(&path.as_str()) {
+            continue;
         } else if kind.is_dir() {
             out.push((path.clone(), Kind::Dir));
             walk(root, &path, out);
@@ -446,7 +447,7 @@ pub fn cards(project: &Project) -> Gate {
     }
     // 카드도 시험도 없는 자리로 코드가 새 나가는 것을 막는다. 맨 위의 숨김 폴더(.claude 등)는 보지 않는다.
     for (rel, kind) in &project.entries {
-        if rel.starts_with('.') {
+        if rel.starts_with('.') && *kind != Kind::Link {
             continue;
         }
         let parts: Vec<&str> = rel.split('/').collect();
@@ -837,7 +838,7 @@ pub fn dependencies(project: &Project) -> Gate {
     let programs = ["cargo-audit".to_string(), "/opt/homebrew/bin/cargo-audit".to_string(), "/usr/local/bin/cargo-audit".to_string(), format!("{home}/.cargo/bin/cargo-audit")];
     let mut found = Vec::new();
     // 프로젝트의 부품과 점검 명령의 부품을 둘 다 본다. 취약점 목록은 처음 한 번만 새로 받는다.
-    for (index, lock) in ["Cargo.lock", "tools/check/Cargo.lock"].into_iter().filter(|lock| project.is_file(lock)).enumerate() {
+    for (index, lock) in ["Cargo.lock", "tools/check/Cargo.lock", "tools/studio/Cargo.lock"].into_iter().filter(|lock| project.is_file(lock)).enumerate() {
         let args = [&["audit", "--json", "--file", lock][..], if index > 0 { &["--no-fetch"] } else { &[] }].concat();
         let outcome = programs.iter().find_map(|program| match project.run(program, &args, "", AUDIT_LIMIT) {
             Err(Failure::Spawn(_)) => None,

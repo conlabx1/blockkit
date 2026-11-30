@@ -2,7 +2,9 @@
   "permissions": {
     "deny": [
       "Edit(/check)",
+      "Edit(/studio)",
       "Edit(/tools/check/**)",
+      "Edit(/tools/studio/**)",
       "Edit(/.claude/settings.json)",
       "Edit(/rust-toolchain.toml)",
       "Edit(/rust-toolchain)",

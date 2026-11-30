@@ -37,7 +37,6 @@ button:disabled{opacity:.55;cursor:not-allowed}
 #draftNotice{margin-top:8px}
 #draftNotice button{padding:4px 8px;margin-left:4px}
 
-/* 점검 결과 */
 .status-banner{padding:12px 14px;border-radius:10px;color:#fff;background:#5e564f;display:flex;align-items:center;justify-content:space-between;gap:10px;border-left:8px solid var(--ok)}
 .status-banner.fail{border-left-color:var(--fail)}
 .status-banner.skip{border-left-color:var(--skip)}
@@ -49,7 +48,6 @@ button:disabled{opacity:.55;cursor:not-allowed}
 .gate-pill.skip{background:#faf2dc;border-color:#e4cd8d;color:#6c5218}
 .gate-pill.fail{background:#fde9e4;border-color:#f2b6a9;color:#93230f}
 
-/* 아키텍처 지도 */
 .arch-controls{display:flex;align-items:end;gap:8px;flex-wrap:wrap;margin:18px 0 10px}
 .arch-controls label{display:grid;gap:4px;font-size:12px;font-weight:600;color:var(--muted);min-width:0}
 .arch-controls .search-field{flex:1 1 150px}
@@ -90,6 +88,7 @@ button:disabled{opacity:.55;cursor:not-allowed}
 .flow.selected,.flow.neighbor{background:#e0f5e9;color:#143e40;border-color:#34827f;box-shadow:inset 3px 0 #16827e}
 .flow.selected .flow-count,.flow.neighbor .flow-count{color:#375e59}
 .flow.has-issue{border-color:#ef9d85}
+.flow-unlinked{justify-self:start;border-radius:3px;padding:2px 5px;background:#f4dfa5;color:#553e12;font-size:10px}
 .tower-floors{min-width:0;align-self:start;border-inline:3px solid #708483;background:#bfcbc4}
 .tower-floor{background:#d5dfd8;border-bottom:5px solid #788985}
 .tower-floor.lobby{background:repeating-linear-gradient(115deg,#c9e3e3 0 24px,#d9ece9 25px 31px,#c9e3e3 32px 50px)}
@@ -133,7 +132,7 @@ button:disabled{opacity:.55;cursor:not-allowed}
 .tower-key span{display:inline-flex;align-items:center;gap:4px}
 .key-pane{width:10px;height:10px;border:1px solid #665d44;background:#ffd966}
 .key-pane.failed{border-color:#a44c39;background:linear-gradient(45deg,#352d2b 40%,#ffb3a1 40% 55%,#352d2b 55%)}
-@container(max-width:430px){.tower-site{--shaft:76px;--rail-gap:14px}.elevator-shaft{padding-inline:3px}.group-toggle{gap:4px;padding-inline:5px}.floor-rooms{padding-inline:5px}.floor-level{min-width:24px}.room{padding:7px}}
+@container(max-width:430px){.tower-site{--shaft:76px;--rail-gap:clamp(24px,var(--route-width),22cqi)}.elevator-shaft{padding-inline:3px}.group-toggle{gap:4px;padding-inline:5px}.floor-rooms{padding-inline:5px}.floor-level{min-width:24px}.room{padding:7px}}
 @media(prefers-reduced-motion:reduce){.arch-map button{transition:none}}
 
 .drawer-box{margin-top:16px}
@@ -146,11 +145,11 @@ button:disabled{opacity:.55;cursor:not-allowed}
 .cat-card h4{margin:0;font-size:13.5px}
 .cat-card p{margin:4px 0 0;font-size:12px;color:var(--muted);line-height:1.4}
 
-/* 오른쪽 패널 */
 .tabs{display:flex;flex-wrap:wrap;gap:6px}
 .tab{padding:5px 10px;font-size:12.5px;border-radius:6px;background:transparent;border:1px solid transparent;color:var(--muted)}
 .tab.active{background:#fff;border-color:var(--line);color:var(--ink)}
 label.field{display:block;font-size:12px;font-weight:700;color:var(--muted);margin:10px 0 4px}
+#filterNotice{margin:4px 0;color:var(--muted);font-size:12px}
 input[type=text],select,textarea.editor{width:100%;border:1px solid #cfc2af;border-radius:8px;padding:8px 10px;font:inherit;font-size:13px;background:#fff}
 textarea.editor{min-height:66px;resize:vertical}
 .rule-row{display:flex;gap:6px;align-items:center;margin-bottom:6px}
@@ -203,7 +202,7 @@ details.raw-log pre{white-space:pre-wrap;background:#f5efe6;padding:8px;border-r
       </div>
       <div class="gate-strip" id="gateStrip"></div>
       <div class="arch-controls">
-        <label class="search-field">빌딩 검색<input type="search" id="archSearch" placeholder="부품, 흐름, 역할, 그룹"></label>
+        <label class="search-field">빌딩 검색<input type="search" id="archSearch" placeholder="부품, 흐름, 역할, 그룹, 층"></label>
         <label>점검 상태<select id="archStatus"><option value="">전체</option><option value="issues">문제만</option></select></label>
         <label>역할<select id="archRole"><option value="">전체</option></select></label>
         <button type="button" class="soft" id="archCollapse">모두 접기</button>
@@ -259,6 +258,7 @@ details.raw-log pre{white-space:pre-wrap;background:#f5efe6;padding:8px;border-r
         <p style="margin:0 0 8px;font-size:12.5px;color:var(--muted)">지도에서 부품을 선택하면 약속 카드를 볼 수 있습니다.</p>
         <label class="field" for="unitSelect">선택된 부품</label>
         <select id="unitSelect" disabled></select>
+        <p id="filterNotice" role="status" hidden>현재 필터에서 숨겨진 부품입니다</p>
         <div id="draftNotice" class="notice" role="status" hidden>
           <span id="draftStatus"></span>
           <button type="button" class="soft" id="btnDiscardDraft">초안 버리기</button>
@@ -287,8 +287,8 @@ details.raw-log pre{white-space:pre-wrap;background:#f5efe6;padding:8px;border-r
 
       <div id="panelRun" style="display:none">
         <p style="margin:0 0 8px;font-size:12.5px;color:var(--muted)">터미널 없이 여기서 바로 프로그램을 돌려볼 수 있어요.</p>
-        <label class="field" for="runArgs">실행할 때 넘길 값 (띄어쓰기로 구분)</label>
-        <input type="text" id="runArgs" placeholder="예: 하늘">
+        <label class="field" for="runArgs">실행할 때 넘길 값 (공백이 있는 값은 따옴표로 묶으세요)</label>
+        <input type="text" id="runArgs" placeholder='예: 하늘 "홍 길동" ""'>
         <label class="field" for="runStdin">프로그램이 물어볼 때 넣을 입력</label>
         <textarea class="editor" id="runStdin" placeholder="필요할 때만 적으세요"></textarea>
         <button type="button" class="primary" id="btnRunApp" style="width:100%;margin-top:10px">프로그램 실행하기</button>
@@ -446,8 +446,9 @@ function towerFloors(units){
     if(unit.role === '저장소') basement.units.push(unit);
     else if(unit.kind === 'doors' || lobbyRoles.has(unit.role)) lobby.units.push(unit);
     else{
-      if(!groups.has(unit.group)) groups.set(unit.group, []);
-      groups.get(unit.group).push(unit);
+      const group = unit.group.normalize('NFC');
+      if(!groups.has(group)) groups.set(group, []);
+      groups.get(group).push(unit);
     }
   }
   const upper = Array.from(groups.keys()).sort((a,b)=>a.localeCompare(b,'ko')).map((group,i)=>({
@@ -486,8 +487,8 @@ function foundationBar(issues){
 function renderArchitecture(){
   if(!appState.data) return;
   const {units, architecture, check, project_name} = appState.data;
-  const query = archSearch.value.trim().toLowerCase();
-  const matches = text=>text.toLowerCase().includes(query);
+  const query = archSearch.value.trim().normalize('NFC').toLowerCase();
+  const matches = text=>text.normalize('NFC').toLowerCase().includes(query);
   const issues = check.unit_issues;
   const appIssues = issues.app || [];
   const flowIssues = new Map(architecture.flows.map(flow=>[flow.id, appIssues.filter(line=>{
@@ -495,21 +496,27 @@ function renderArchitecture(){
     return pos >= 0 && !/[\w./-]/.test(line.charAt(pos + flow.id.length));
   })]));
   const problemsOnly = archStatus.value === 'issues';
+  const allFloors = towerFloors(units);
+  const matchesFloor = floor=>matches(floor.title) || matches(floor.level) || (floor.kind === 'upper' && matches('기능별 층'));
+  const matchingFloorUnits = new Set(allFloors.filter(matchesFloor)
+    .flatMap(floor=>floor.units.map(unit=>unit.rel)));
   const matchingFlows = architecture.flows.filter(flow=>matches(flow.id));
   const matchingFlowUnits = new Set(matchingFlows.flatMap(flow=>flow.uses));
-  const eligibleUnits = units.filter(unit=>
-    (!archRole.value || archRole.value === unit.role) &&
-    (!problemsOnly || issues[unit.rel]?.length)
-  );
-  const unitMatches = new Set(eligibleUnits.filter(unit=>
-    [unit.rel,unit.role,unit.group,unit.doing].some(matches)
+  const roleUnits = units.filter(unit=>!archRole.value || archRole.value === unit.role);
+  const roleIds = new Set(roleUnits.map(unit=>unit.rel));
+  const unitMatches = new Set(roleUnits.filter(unit=>
+    matchingFloorUnits.has(unit.rel) || [unit.rel,unit.role,unit.group,unit.doing].some(matches)
   ).map(unit=>unit.rel));
-  const visibleIds = new Set(eligibleUnits.filter(unit=>unitMatches.has(unit.rel) || matchingFlowUnits.has(unit.rel)).map(unit=>unit.rel));
-  const eligibleIds = new Set(eligibleUnits.map(unit=>unit.rel));
-  const visibleFlows = architecture.flows.filter(flow=>
-    flow.uses.some(rel=>unitMatches.has(rel)) || (matches(flow.id) &&
-      (flow.uses.some(rel=>eligibleIds.has(rel)) || (!archRole.value && (!problemsOnly || flowIssues.get(flow.id).length))))
-  );
+  const visibleIds = new Set(roleUnits.filter(unit=>
+    (!problemsOnly || issues[unit.rel]?.length) && (unitMatches.has(unit.rel) || matchingFlowUnits.has(unit.rel))
+  ).map(unit=>unit.rel));
+  const visibleFlows = architecture.flows.filter(flow=>{
+    const nameMatches = matches(flow.id);
+    const ownStatusMatches = !problemsOnly || flowIssues.get(flow.id).length > 0;
+    if(!archRole.value && nameMatches && ownStatusMatches) return true;
+    return flow.uses.some(rel=>roleIds.has(rel) && (nameMatches || unitMatches.has(rel)) &&
+      (ownStatusMatches || issues[rel]?.length));
+  });
   const activeFlow = visibleFlows.find(flow=>flow.id === activeMapId);
   const stops = new Set(activeFlow?.uses || []);
   const flowNodes = visibleFlows.map(flow=>{
@@ -518,17 +525,18 @@ function renderArchitecture(){
     const problems = flowIssues.get(flow.id);
     return `<button type="button" class="arch-node flow ${state}${problems.length?' has-issue':''}" data-node="${esc(flow.id)}"
       aria-pressed="${selected}" title="${esc(flow.id)}"><span class="flow-name">${esc(flow.id.replace(/^app\/src\//,''))}</span>
-      <span class="flow-count">연결 부품 ${flow.uses.length}개</span>${issueBadge(problems)}</button>`;
+      <span class="flow-count">연결 부품 ${flow.uses.length}개</span>${flow.unlinked === true ? '<span class="flow-unlinked">미연결</span>' : ''}${issueBadge(problems)}</button>`;
   }).join('');
 
-  // 층 번호는 전체 부품으로 정하고 필터는 각 층 안의 방에만 적용한다.
   const filtered = query || archRole.value || problemsOnly;
+  document.getElementById('filterNotice').hidden = !(filtered && appState.selectedRel && !visibleIds.has(appState.selectedRel));
   const showFoundation = !archRole.value && (!problemsOnly || appIssues.length) && matches('app 조립 기초 지하 기반층');
-  const floors = towerFloors(units).map(floor=>{
+  const floors = allFloors.map(floor=>{
     const rooms = floor.units.filter(unit=>visibleIds.has(unit.rel));
     const basement = floor.kind === 'basement';
-    if(!rooms.length && filtered && !(basement && showFoundation)) return '';
-    const stopped = rooms.some(unit=>stops.has(unit.rel));
+    const floorOnlyMatch = !archRole.value && !problemsOnly && matchesFloor(floor);
+    if(!rooms.length && filtered && !floorOnlyMatch && !(basement && showFoundation)) return '';
+    const stopped = rooms.some(unit=>unit.rel === activeMapId || stops.has(unit.rel));
     const collapsed = collapsedGroups.has(floor.key);
     const empty = basement && !floor.units.length ? '저장소 부품이 없습니다.' : '표시할 부품이 없습니다.';
     return `<section class="tower-floor ${floor.kind}${stopped?' stopped':''}"><h3 class="floor-heading">
@@ -541,6 +549,8 @@ function renderArchitecture(){
 
   const focused = archContent.contains(document.activeElement) ? document.activeElement.dataset : null;
   const status = check.status === 'pass' || check.status === 'fail' ? check.status : 'skip';
+  const routeCount = activeFlow ? 1 : visibleFlows.filter(flow=>flow.uses.includes(activeMapId)).length;
+  archContent.style.setProperty('--route-width', (routeCount+1)*6+'px');
   archContent.innerHTML = `<div class="tower-site ${status}">${towerRoof(status,project_name)}
     <div class="tower-body">${status === 'fail'?'<div class="scaffolding" aria-hidden="true"></div>':''}
       <section class="elevator-shaft"><h3 class="shaft-title"><svg viewBox="0 0 20 16" aria-hidden="true"><path d="M5 14V2L1 6m4-4 4 4m6-4v12l-4-4m4 4 4-4"/></svg>엘리베이터 샤프트</h3>
@@ -565,7 +575,6 @@ function drawArchitectureEdges(){
     (from === activeMapId || to === activeMapId) && nodes.has(from) && nodes.has(to)
   );
   const sources = [...new Set(edges.map(edge=>edge.from))];
-  // 세로선은 샤프트 옆 통로로, 가로선은 각 방 바로 위의 빈 공간으로 지나간다.
   const shaftRight = archContent.querySelector('.elevator-shaft').getBoundingClientRect().right - origin.left;
   const floorLeft = archContent.querySelector('.tower-floors').getBoundingClientRect().left - origin.left;
   archEdges.innerHTML = edges.map(({from,to})=>{
@@ -885,7 +894,7 @@ document.getElementById('portingForm').onsubmit = event=>{
   const constraints = document.getElementById('portConstraints').value.trim();
   const parts = [
     '기존 프로젝트 포팅 지시서',
-    'Antigravity, Claude Code 또는 Codex에서 현재 Blockkit 작업공간으로 다음 프로젝트를 포팅해 주세요.',
+    'Antigravity, Claude Code, Codex 또는 Hermes에서 현재 Blockkit 작업공간으로 다음 프로젝트를 포팅해 주세요.',
     '원본 언어 또는 프레임워크\n' + language,
     '원본 경로 또는 설명\n' + source,
     '핵심 기능과 제약 사항\n' + (constraints || '별도 지정 없음'),
@@ -982,8 +991,15 @@ document.getElementById('btnDiscardDraft').onclick = ()=>{
 };
 document.getElementById('unitSelect').onchange = e=>selectUnit(e.target.value);
 document.getElementById('btnAddRule').onclick = ()=>{
-  const count = document.querySelectorAll('#rulesList .rule-row').length + 1;
-  addRuleRow('N' + count, '');
+  let largest = 0n;
+  for(const field of document.querySelectorAll('#rulesList .rid')){
+    const match = /^N(\d+)$/i.exec(field.value.trim());
+    if(match){
+      const number = BigInt(match[1]);
+      if(number > largest) largest = number;
+    }
+  }
+  addRuleRow('N' + (largest + 1n), '');
   markCardDirty();
 };
 document.getElementById('btnSaveCard').onclick = async ()=>{
@@ -1022,9 +1038,54 @@ document.getElementById('btnUndo').onclick = async ()=>{
   catch(e){ toast(e.message); }
 };
 
+function isStringArray(value){
+  return Array.isArray(value) && value.every(item=>typeof item === 'string');
+}
+
+function parseRunArgs(raw){
+  if(raw.trimStart().startsWith('[')){
+    try{
+      const array = JSON.parse(raw);
+      if(isStringArray(array)) return array;
+    }catch{}
+  }
+  const args = [];
+  let value = '', quote = '', started = false;
+  for(let i=0; i<raw.length; i++){
+    const char = raw[i], next = raw[i+1];
+    const escapable = quote === '"' ? /["\\]/ : /[\s"'\\]/;
+    if(!quote && /\s/.test(char)){
+      if(started) args.push(value);
+      value = ''; started = false;
+      continue;
+    }
+    started = true;
+    if(char === quote){
+      quote = '';
+    }else if(!quote && (char === '"' || char === "'")){
+      quote = char;
+    }else if(char === '\\' && quote !== "'" && next !== undefined && escapable.test(next)){
+      value += next;
+      i++;
+    }else{
+      value += char;
+    }
+  }
+  if(quote) throw new Error('실행할 값의 따옴표를 닫아 주세요.');
+  if(started) args.push(value);
+  return args;
+}
+
+function formatRunArgs(args){
+  if(args.some(arg=>/[\r\n]/.test(arg))) return JSON.stringify(args);
+  return args.map(arg=>{
+    if(arg && !arg.startsWith('[') && !/[\s"'\\]/.test(arg)) return arg;
+    return '"' + arg.replace(/["\\]/g, '\\$&') + '"';
+  }).join(' ');
+}
+
 function runInputs(){
-  const rawArgs = document.getElementById('runArgs').value.trim();
-  return {args:rawArgs ? rawArgs.split(/\s+/) : [], stdin:document.getElementById('runStdin').value};
+  return {args:parseRunArgs(document.getElementById('runArgs').value), stdin:document.getElementById('runStdin').value};
 }
 
 const runButton = document.getElementById('btnRunApp');
@@ -1049,11 +1110,9 @@ function readScenarios(){
   const raw = localStorage.getItem(scenarioKey());
   if(raw === null) return [];
   const list = JSON.parse(raw);
-  if(!Array.isArray(list) || !list.every(item=>item && typeof item.name === 'string'
-      && typeof item.stdin === 'string' && Array.isArray(item.args) && item.args.every(arg=>typeof arg === 'string'))){
-    throw new Error('시나리오 저장 형식을 읽을 수 없습니다.');
-  }
-  return list;
+  if(!Array.isArray(list)) throw new Error('시나리오 저장 형식을 읽을 수 없습니다.');
+  return list.filter(item=>item && typeof item.name === 'string' && item.name.trim() &&
+    typeof item.stdin === 'string' && isStringArray(item.args));
 }
 function renderScenarios(){
   const box = document.getElementById('scenarioList');
@@ -1071,7 +1130,7 @@ function renderScenarios(){
     const [load, remove] = row.querySelectorAll('button');
     load.onclick = ()=>{
       if(runButton.disabled){ toast('현재 실행이 끝난 뒤 불러와 주세요.'); return; }
-      document.getElementById('runArgs').value = item.args.join(' ');
+      document.getElementById('runArgs').value = formatRunArgs(item.args);
       document.getElementById('runStdin').value = item.stdin;
       document.getElementById('scenarioName').value = item.name;
       runApp();
@@ -1092,9 +1151,12 @@ document.getElementById('scenarioForm').onsubmit = event=>{
   const field = document.getElementById('scenarioName');
   const name = field.value.trim();
   if(!name){ field.focus(); toast('시나리오 이름을 입력해 주세요.'); return; }
+  let inputs;
+  try{ inputs = runInputs(); }
+  catch(e){ toast(e.message); return; }
   try{
     const list = readScenarios();
-    const preset = {name, ...runInputs()};
+    const preset = {name, ...inputs};
     const index = list.findIndex(item=>item.name === name);
     if(index < 0) list.push(preset);
     else{

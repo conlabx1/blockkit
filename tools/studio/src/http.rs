@@ -1,18 +1,35 @@
 use crate::{catalog, harness, project, snapshot, ui};
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::fs;
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::sync::Mutex;
+use std::thread;
+use std::time::{Duration, Instant};
 
 const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 const MAX_HEADER_BYTES: u64 = 64 * 1024;
 const MAX_HEADER_LINES: usize = 100;
+const IO_TIMEOUT: Duration = Duration::from_secs(10);
 
-pub fn build_state_json(root: &Path, check_opt: Option<project::CheckResult>) -> Value {
-    let check = check_opt.unwrap_or_else(|| project::run_check(root, true));
-    let fingerprint = project::watch_fingerprint(root);
+type CheckCache = Option<(String, project::CheckResult)>;
+
+#[derive(Default)]
+pub struct AppContext {
+    check_cache: Mutex<CheckCache>,
+}
+
+fn checked_state(root: &Path, cache: &mut CheckCache, force_check: Option<bool>) -> Value {
+    let (before, inputs) = project::watch_fingerprints(root);
+    let (fingerprint, check) = match cache {
+        Some(entry) if force_check.is_none() && entry.0 == before => entry,
+        _ => {
+            let check = project::run_check(root, force_check.unwrap_or(true));
+            let (after, new_inputs) = project::watch_fingerprints(root);
+            cache.insert((if inputs == new_inputs { after } else { before }, check))
+        }
+    };
     let units = project::scan_units(root);
     let snapshots: Vec<Value> = snapshot::list(root)
         .iter()
@@ -22,15 +39,14 @@ pub fn build_state_json(root: &Path, check_opt: Option<project::CheckResult>) ->
     let project_name = root
         .file_name()
         .and_then(|n| n.to_str())
-        .unwrap_or("blockkit")
-        .to_string();
+        .unwrap_or("blockkit");
 
     json!({
         "fingerprint": fingerprint,
         "project_name": project_name,
         "architecture": project::scan_architecture(root, &units),
         "units": units.iter().map(project::unit_to_json).collect::<Vec<_>>(),
-        "check": project::check_to_json(&check),
+        "check": project::check_to_json(check),
         "snapshots": snapshots,
         "catalog": catalog_items,
         "harnesses": harness::status(root),
@@ -46,6 +62,7 @@ fn send_response(stream: &mut impl Write, status: u16, content_type: &str, body:
         405 => "Method Not Allowed",
         413 => "Payload Too Large",
         415 => "Unsupported Media Type",
+        503 => "Service Unavailable",
         _ => "Internal Server Error",
     };
     let header = format!(
@@ -126,13 +143,13 @@ fn read_request_head(
             content_length = Some(length);
         } else if key.eq_ignore_ascii_case("Transfer-Encoding") {
             return Err((400, "Transfer-Encoding을 지원하지 않습니다.".into()));
+        } else if key.eq_ignore_ascii_case("Host") {
+            if has_host || !local_host(value) {
+                return Err((403, "허용되지 않은 Host입니다.".into()));
+            }
+            has_host = true;
         } else if method == "POST" {
-            if key.eq_ignore_ascii_case("Host") {
-                if has_host || !local_host(value) {
-                    return Err((403, "허용되지 않은 Host입니다.".into()));
-                }
-                has_host = true;
-            } else if key.eq_ignore_ascii_case("Origin") || key.eq_ignore_ascii_case("Referer") {
+            if key.eq_ignore_ascii_case("Origin") || key.eq_ignore_ascii_case("Referer") {
                 let origin = value.strip_prefix("http://").unwrap_or("");
                 let authority = if key.eq_ignore_ascii_case("Referer") {
                     origin.split(['/', '?', '#']).next().unwrap_or("")
@@ -150,19 +167,44 @@ fn read_request_head(
             }
         }
     }
-    if method == "POST" && !has_host {
+    if !has_host {
         return Err((403, "로컬 Host 헤더가 필요합니다.".into()));
     }
     let path = target.split('?').next().unwrap_or(target);
     Ok((method.to_string(), path.to_string(), content_length.unwrap_or(0)))
 }
 
-fn read_http_request(
-    stream: &mut impl Read,
+struct TimedReader<'a, R> {
+    stream: &'a mut R,
+    set_timeout: fn(&R, Option<Duration>) -> io::Result<()>,
+    header_deadline: Option<Instant>,
+}
+
+impl<R: Read> Read for TimedReader<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let timeout = match self.header_deadline {
+            Some(deadline) => deadline.checked_duration_since(Instant::now())
+                .filter(|remaining| !remaining.is_zero())
+                .ok_or_else(|| io::Error::new(io::ErrorKind::TimedOut, "요청 헤더 시간 초과"))?,
+            None => IO_TIMEOUT,
+        };
+        (self.set_timeout)(self.stream, Some(timeout))?;
+        self.stream.read(buf)
+    }
+}
+
+fn read_http_request<R: Read>(
+    stream: &mut R,
     port: u16,
+    set_timeout: fn(&R, Option<Duration>) -> io::Result<()>,
 ) -> Result<(String, String, Vec<u8>), HttpError> {
-    let mut reader = BufReader::new(stream);
+    let deadline = Instant::now() + IO_TIMEOUT;
+    let mut reader = BufReader::new(TimedReader { stream, set_timeout, header_deadline: Some(deadline) });
     let (method, path, length) = read_request_head(&mut reader, port)?;
+    if Instant::now() >= deadline {
+        return Err((400, "요청 헤더 시간 초과".into()));
+    }
+    reader.get_mut().header_deadline = None;
     let mut body = vec![0u8; length];
     reader
         .read_exact(&mut body)
@@ -177,97 +219,117 @@ fn parse_json_body(body: &[u8]) -> Result<Value, String> {
     serde_json::from_slice(body).map_err(|e| format!("JSON 형식이 올바르지 않습니다: {e}"))
 }
 
-fn change_unit(
-    stream: &mut impl Write,
-    root: &Path,
-    body: &[u8],
-    label: &str,
-    change: impl FnOnce(&Value) -> Result<(), String>,
-) {
-    let payload = match parse_json_body(body) {
-        Ok(payload) => payload,
-        Err(e) => return send_err(stream, 400, &e),
-    };
-    if let Err(e) = snapshot::create(root, label) {
-        return send_err(stream, 500, &e);
+fn project_file_lock(root: &Path) -> Result<snapshot::FileLock, HttpError> {
+    let dir = Path::new(snapshot::SNAPSHOT_DIR);
+    let lock = dir.join(".studio.lock");
+    project::ensure_no_symlink_along(root, &lock).map_err(|e| (500, e))?;
+    fs::create_dir_all(root.join(dir)).map_err(|e| (500, e.to_string()))?;
+    let path = root.join(lock);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match snapshot::try_file_lock(&path).map_err(|e| (500, e))? {
+            Some(lock) => return Ok(lock),
+            None if Instant::now() < deadline => {
+                thread::sleep(Duration::from_millis(25));
+            }
+            None => return Err((503, "다른 공방에서 프로젝트를 사용 중입니다.".into())),
+        }
     }
-    if let Err(e) = change(&payload) {
-        return send_err(stream, 400, &e);
-    }
-    let state = build_state_json(root, None);
-    send_json(stream, 200, &json!({ "ok": true, "state": state }));
 }
 
-pub fn handle_connection(mut stream: TcpStream, root: &Path, write_lock: Arc<Mutex<()>>) {
-    if let Err(e) = stream.set_read_timeout(Some(Duration::from_secs(10))) {
+fn recover_project(root: &Path) -> Result<(), String> {
+    snapshot::recover_interrupted_restore(root)?;
+    project::recover_interrupted_removals(root)?;
+    Ok(())
+}
+
+pub fn startup_recovery(root: &Path) -> Result<(), String> {
+    let _file_lock = project_file_lock(root).map_err(|(_, msg)| msg)?;
+    recover_project(root)
+}
+
+impl AppContext {
+    fn with_project(
+        &self,
+        root: &Path,
+        action: impl FnOnce(&mut CheckCache) -> Result<Value, HttpError>,
+    ) -> Result<Value, HttpError> {
+        let mut cache = self.check_cache.lock()
+            .map_err(|_| (500, "프로젝트의 쓰기 잠금을 얻지 못했습니다.".to_string()))?;
+        let _file_lock = project_file_lock(root)?;
+        recover_project(root).map_err(|e| (500, e))?;
+        action(&mut cache)
+    }
+}
+
+pub fn reject_busy(mut stream: TcpStream) {
+    if stream.set_write_timeout(Some(IO_TIMEOUT)).is_ok() {
+        send_err(&mut stream, 503, "연결이 많습니다. 잠시 뒤 다시 시도해 주세요.");
+    }
+}
+
+pub fn handle_connection(mut stream: TcpStream, root: &Path, context: &AppContext) {
+    if let Err(e) = stream.set_write_timeout(Some(IO_TIMEOUT)) {
         return send_err(&mut stream, 500, &format!("연결 제한 시간 설정 실패: {e}"));
     }
     let port = match stream.local_addr() {
         Ok(addr) => addr.port(),
         Err(e) => return send_err(&mut stream, 500, &format!("서버 주소 확인 실패: {e}")),
     };
-    handle_http(stream, root, port, write_lock);
+    handle_http(stream, root, port, context, TcpStream::set_read_timeout);
 }
 
-pub fn handle_http(
-    mut stream: impl Read + Write,
+pub fn handle_http<S: Read + Write>(
+    mut stream: S,
     root: &Path,
     port: u16,
-    write_lock: Arc<Mutex<()>>,
+    context: &AppContext,
+    set_timeout: fn(&S, Option<Duration>) -> io::Result<()>,
 ) {
-    let (method, path, body) = match read_http_request(&mut stream, port) {
+    let (method, path, body) = match read_http_request(&mut stream, port, set_timeout) {
         Ok(req) => req,
-        Err((code, msg)) => {
-            send_err(&mut stream, code, &msg);
-            return;
-        }
+        Err((code, msg)) => return send_err(&mut stream, code, &msg),
     };
 
-    let mutates = matches!(
-        path.as_str(),
-        "/api/card/save" | "/api/catalog/add"
-            | "/api/unit/create" | "/api/unit/remove"
-            | "/api/undo" | "/api/harness/setup"
-    );
-    let _guard = if method == "POST" && mutates {
-        match write_lock.lock() {
-            Ok(guard) => Some(guard),
-            Err(_) => return send_err(&mut stream, 500, "프로젝트의 쓰기 잠금을 얻지 못했습니다."),
-        }
-    } else {
-        None
-    };
-
-    match (method.as_str(), path.as_str()) {
+    let response = match (method.as_str(), path.as_str()) {
         ("GET", "/") => {
-            send_response(&mut stream, 200, "text/html; charset=utf-8", ui::HTML.as_bytes());
+            return send_response(&mut stream, 200, "text/html; charset=utf-8", ui::HTML.as_bytes());
         }
-        ("GET", "/api/state") => {
-            let state = build_state_json(root, None);
-            send_json(&mut stream, 200, &json!({ "ok": true, "state": state }));
+        ("GET", "/api/state") => context.with_project(root, |cache| {
+            Ok(json!({ "ok": true, "state": checked_state(root, cache, None) }))
+        }),
+        ("GET", "/api/watch") => Ok(json!({
+            "ok": true, "fingerprint": project::watch_fingerprint(root)
+        })),
+        ("POST", "/api/check" | "/api/run" | "/api/card/save" | "/api/catalog/add"
+            | "/api/unit/create" | "/api/unit/remove" | "/api/harness/setup" | "/api/undo") => {
+            parse_json_body(&body).map_err(|e| (400, e)).and_then(|payload| {
+                context.with_project(root, |cache| handle_project_action(root, &path, &payload, cache))
+            })
         }
-        ("GET", "/api/watch") => {
-            let fingerprint = project::watch_fingerprint(root);
-            send_json(&mut stream, 200, &json!({ "ok": true, "fingerprint": fingerprint }));
+        ("GET" | "POST", _) => Err((404, "찾을 수 없는 경로입니다.".into())),
+        _ => Err((405, "지원하지 않는 요청 방식입니다.".into())),
+    };
+    match response {
+        Ok(value) => send_json(&mut stream, 200, &value),
+        Err((code, msg)) => send_err(&mut stream, code, &msg),
+    }
+}
+
+fn handle_project_action(
+    root: &Path, path: &str, payload: &Value, cache: &mut CheckCache,
+) -> Result<Value, HttpError> {
+    let save = |label| snapshot::create(root, label).map_err(|e| (500, e));
+    let text = |field: &str| payload[field].as_str().unwrap_or_default();
+    let mut response = json!({ "ok": true });
+    let mut offline = true;
+    match path {
+        "/api/check" => {
+            offline = payload["offline"].as_bool().unwrap_or(true);
         }
-        ("POST", "/api/check") => {
-            let payload = match parse_json_body(&body) {
-                Ok(v) => v,
-                Err(e) => return send_err(&mut stream, 400, &e),
-            };
-            let offline = payload.get("offline").and_then(Value::as_bool).unwrap_or(true);
-            let check = project::run_check(root, offline);
-            let state = build_state_json(root, Some(check));
-            send_json(&mut stream, 200, &json!({ "ok": true, "state": state }));
-        }
-        ("POST", "/api/run") => {
-            let payload = match parse_json_body(&body) {
-                Ok(v) => v,
-                Err(e) => return send_err(&mut stream, 400, &e),
-            };
-            let args: Vec<String> = payload
-                .get("args")
-                .and_then(Value::as_array)
+        "/api/run" => {
+            let args: Vec<String> = payload["args"]
+                .as_array()
                 .map(|arr| {
                     arr.iter()
                         .filter_map(Value::as_str)
@@ -275,49 +337,31 @@ pub fn handle_http(
                         .collect()
                 })
                 .unwrap_or_default();
-            let stdin_text = payload
-                .get("stdin")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let res = project::run_app(root, &args, stdin_text);
-            send_json(
-                &mut stream,
-                200,
-                &json!({
-                    "ok": true,
-                    "result": {
-                        "exit_code": res.exit_code,
-                        "stdout": res.stdout,
-                        "stderr": res.stderr,
-                        "timed_out": res.timed_out,
-                    }
-                }),
-            );
+            let res = project::run_app(root, &args, text("stdin"));
+            return Ok(json!({
+                "ok": true,
+                "result": {
+                    "exit_code": res.exit_code,
+                    "stdout": res.stdout,
+                    "stderr": res.stderr,
+                    "timed_out": res.timed_out,
+                }
+            }));
         }
-        ("POST", "/api/card/save") => {
-            let payload = match parse_json_body(&body) {
-                Ok(v) => v,
-                Err(e) => return send_err(&mut stream, 400, &e),
-            };
-            let unit_rel = payload
-                .get("unit_rel")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let raw_card = if let Some(raw) = payload.get("raw_card").and_then(Value::as_str)
-                && !raw.trim().is_empty()
-            {
+        "/api/card/save" => {
+            let unit_rel = text("unit_rel");
+            let raw = text("raw_card");
+            let raw_card = if !raw.trim().is_empty() {
                 raw.to_string()
             } else {
-                let doing = payload.get("doing").and_then(Value::as_str).unwrap_or("");
-                let inp = payload.get("input").and_then(Value::as_str).unwrap_or("");
-                let output = payload.get("output").and_then(Value::as_str).unwrap_or("");
                 let mut forbidden = Vec::new();
-                if let Some(arr) = payload.get("forbidden").and_then(Value::as_array) {
+                if let Some(arr) = payload["forbidden"].as_array() {
                     for rule in arr {
-                        let id = rule.get("id").and_then(Value::as_str).unwrap_or("N1").to_string();
-                        let text = rule.get("text").and_then(Value::as_str).unwrap_or("").to_string();
-                        if !text.trim().is_empty() {
-                            forbidden.push(project::ForbiddenRule { id, text });
+                        if let Some(rule_text) = rule["text"].as_str().filter(|s| !s.trim().is_empty()) {
+                            forbidden.push(project::ForbiddenRule {
+                                id: rule["id"].as_str().unwrap_or("N1").to_string(),
+                                text: rule_text.to_string(),
+                            });
                         }
                     }
                 }
@@ -330,130 +374,97 @@ pub fn handle_http(
                 };
                 let role = role.or_else(|| previous.as_ref().map(|u| u.role.as_str()));
                 let group = group.or_else(|| previous.as_ref().map(|u| u.group.as_str()));
-                project::format_card(role.unwrap_or(""), group.unwrap_or(""), doing, inp, output, &forbidden)
+                project::format_card(
+                    role.unwrap_or(""),
+                    group.unwrap_or(""),
+                    text("doing"),
+                    text("input"),
+                    text("output"),
+                    &forbidden,
+                )
             };
-
-            if let Err(e) = snapshot::create(root, "card_save") {
-                return send_err(&mut stream, 500, &e);
-            }
-            if let Err(e) = project::write_card_file(root, unit_rel, &raw_card) {
-                return send_err(&mut stream, 400, &e);
-            }
-            let state = build_state_json(root, None);
-            send_json(&mut stream, 200, &json!({ "ok": true, "state": state }));
+            save("card_save")?;
+            project::write_card_file(root, unit_rel, &raw_card).map_err(|e| (400, e))?;
         }
-        ("POST", "/api/catalog/add") => {
-            let payload = match parse_json_body(&body) {
-                Ok(v) => v,
-                Err(e) => return send_err(&mut stream, 400, &e),
-            };
-            let id = payload.get("id").and_then(Value::as_str).unwrap_or("");
-            if let Err(e) = snapshot::create(root, "catalog_add") {
-                return send_err(&mut stream, 500, &e);
-            }
-            let title = match catalog::add_unit(root, id) {
-                Ok(t) => t,
-                Err(e) => return send_err(&mut stream, 400, &e),
-            };
-            let state = build_state_json(root, None);
-            send_json(
-                &mut stream,
-                200,
-                &json!({ "ok": true, "added": title, "state": state }),
-            );
+        "/api/catalog/add" => {
+            save("catalog_add")?;
+            response["added"] = json!(catalog::add_unit(root, text("id")).map_err(|e| (400, e))?);
         }
-        ("POST", "/api/unit/create") => {
-            change_unit(&mut stream, root, &body, "unit_create", |payload| {
-                let kind = payload["kind"].as_str().unwrap_or("");
-                let name = payload["name"].as_str().unwrap_or("");
-                let doing = payload["doing"].as_str().unwrap_or("");
-                let role = payload["role"].as_str().unwrap_or("");
-                let group = payload["group"].as_str().unwrap_or("");
-                project::create_custom_unit(root, kind, name, doing, role, group)
-            });
+        "/api/unit/create" => {
+            save("unit_create")?;
+            project::create_custom_unit(
+                root, text("kind"), text("name"), text("doing"), text("role"), text("group"),
+            ).map_err(|e| (400, e))?;
         }
-        ("POST", "/api/unit/remove") => {
-            change_unit(&mut stream, root, &body, "unit_remove", |payload| {
-                let unit_rel = payload["unit_rel"].as_str().unwrap_or("");
-                project::remove_unit(root, unit_rel)
-            });
+        "/api/unit/remove" => {
+            save("unit_remove")?;
+            project::remove_unit(root, text("unit_rel")).map_err(|e| (400, e))?;
         }
-        ("POST", "/api/harness/setup") => {
-            let payload = match parse_json_body(&body) {
-                Ok(v) => v,
-                Err(e) => return send_err(&mut stream, 400, &e),
-            };
-            let id = payload.get("id").and_then(Value::as_str).unwrap_or("");
-            let name = match harness::apply(root, id) {
-                Ok(n) => n,
-                Err(e) => return send_err(&mut stream, 400, &e),
-            };
-            let state = build_state_json(root, None);
-            send_json(
-                &mut stream,
-                200,
-                &json!({ "ok": true, "harness": name, "state": state }),
-            );
+        "/api/harness/setup" => {
+            response["harness"] = json!(harness::apply(root, text("id")).map_err(|e| (400, e))?);
         }
-        ("POST", "/api/undo") => {
-            let payload = match parse_json_body(&body) {
-                Ok(v) => v,
-                Err(e) => return send_err(&mut stream, 400, &e),
-            };
-            let id = payload.get("id").and_then(Value::as_str);
-            let restored = match snapshot::restore(root, id) {
-                Ok(meta) => meta,
-                Err(e) => return send_err(&mut stream, 400, &e),
-            };
-            let state = build_state_json(root, None);
-            send_json(
-                &mut stream,
-                200,
-                &json!({
-                    "ok": true,
-                    "restored": snapshot::meta_to_json(&restored),
-                    "state": state,
-                }),
-            );
+        "/api/undo" => {
+            let restored = snapshot::restore(root, payload["id"].as_str()).map_err(|e| (400, e))?;
+            response["restored"] = snapshot::meta_to_json(&restored);
         }
-        ("GET", _) | ("POST", _) => {
-            send_err(&mut stream, 404, "찾을 수 없는 경로입니다.");
-        }
-        _ => {
-            send_err(&mut stream, 405, "지원하지 않는 요청 방식입니다.");
-        }
+        _ => return Err((404, "찾을 수 없는 경로입니다.".into())),
     }
+    response["state"] = checked_state(root, cache, Some(offline));
+    Ok(response)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn parse_request(request: &str) -> Result<(String, String, Vec<u8>), HttpError> {
+        read_http_request(&mut request.as_bytes(), 4173, |_, _| Ok(()))
+    }
+
+    #[test]
+    fn 헤더를_다시_읽을_때도_처음_기한의_남은_시간만_사용한다() {
+        let budget = Duration::from_millis(500);
+        let mut data: &[u8] = b"ok";
+        let mut reader = TimedReader {
+            stream: &mut data,
+            header_deadline: Some(Instant::now() + budget),
+            set_timeout: |_, remaining| {
+                assert!(remaining.unwrap() <= Duration::from_millis(500));
+                Ok(())
+            },
+        };
+        let mut byte = [0];
+        assert_eq!(reader.read(&mut byte).unwrap(), 1);
+        reader.header_deadline = Some(Instant::now());
+        assert_eq!(reader.read(&mut byte).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert_eq!(*reader.stream, b"k");
+    }
+
     #[test]
     fn 헤더_줄수와_바이트_한도를_적용한다() {
-        let start = "GET / HTTP/1.1\r\n";
+        let start = "GET / HTTP/1.1\r\nHost: localhost:4173\r\n";
         let request = |lines: usize| format!("{start}{}\r\n", "X: 1\r\n".repeat(lines));
-        assert!(read_http_request(&mut request(100).as_bytes(), 4173).is_ok());
-        assert_eq!(read_http_request(&mut request(101).as_bytes(), 4173).unwrap_err().0, 400);
+        assert!(parse_request(&request(99)).is_ok());
+        assert_eq!(parse_request(&request(100)).unwrap_err().0, 400);
 
         let remaining = MAX_HEADER_BYTES as usize - start.len() - "X: \r\n\r\n".len();
         let request = |size: usize| format!("{start}X: {}\r\n\r\n", "a".repeat(size));
-        assert!(read_http_request(&mut request(remaining).as_bytes(), 4173).is_ok());
-        assert_eq!(read_http_request(&mut request(remaining + 1).as_bytes(), 4173).unwrap_err().0, 400);
+        assert!(parse_request(&request(remaining)).is_ok());
+        assert_eq!(parse_request(&request(remaining + 1)).unwrap_err().0, 400);
     }
 
     #[test]
     fn 본문_길이는_한번만_받고_전송_인코딩은_거부한다() {
         for extra in ["content-length: 0", "Transfer-Encoding: chunked"] {
             let req = format!("GET / HTTP/1.1\r\nContent-Length: 0\r\n{extra}\r\n\r\n");
-            assert_eq!(read_http_request(&mut req.as_bytes(), 4173).unwrap_err().0, 400);
+            assert_eq!(parse_request(&req).unwrap_err().0, 400);
         }
     }
 
     #[test]
     fn 같은_출처의_페이지가_보낸_json_본문을_읽는다() {
         let req = "POST /api/undo HTTP/1.1\r\nHost: localhost:4173\r\nOrigin: http://localhost:4173\r\nReferer: http://localhost:4173/\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: 2\r\n\r\n{}";
-        let (_, _, body) = read_http_request(&mut req.as_bytes(), 4173).expect("로컬 페이지 요청 허용");
+        let (_, _, body) = parse_request(req).expect("로컬 페이지 요청 허용");
         assert_eq!(body, b"{}");
     }
 }
