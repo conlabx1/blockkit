@@ -288,12 +288,18 @@ pub fn add_unit(root: &Path, id: &str) -> Result<String, String> {
         .find(|e| e.id == id)
         .ok_or_else(|| format!("부품 서랍에 '{id}' 항목이 없습니다."))?;
 
-    let unit_dir = root.join(entry.id);
+    let unit_rel = Path::new(entry.id);
+    project::ensure_no_symlink_along(root, unit_rel)?;
+    let unit_dir = root.join(unit_rel);
     if unit_dir.exists() {
         return Err(format!("'{id}' 부품은 이미 프로젝트에 들어 있습니다."));
     }
 
+    for path in ["app/Cargo.toml", "Cargo.toml", "Cargo.lock"] {
+        project::ensure_no_symlink_along(root, Path::new(path))?;
+    }
     for (rel, content) in entry.files {
+        project::ensure_no_symlink_along(root, &unit_rel.join(rel))?;
         let target = unit_dir.join(rel);
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("폴더 생성 실패: {e}"))?;

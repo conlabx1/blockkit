@@ -2,11 +2,12 @@ use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
-use std::io::Write;
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 #[derive(Clone)]
 pub struct ForbiddenRule {
@@ -79,15 +80,25 @@ pub fn validate_unit_name(name: &str) -> bool {
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
-fn ensure_no_symlink_along(root: &Path, rel: &Path) -> Result<(), String> {
-    let mut cur = root.to_path_buf();
-    for comp in rel.components() {
-        cur.push(comp);
-        if let Ok(meta) = fs::symlink_metadata(&cur)
-            && meta.file_type().is_symlink()
-        {
-            return Err("링크 파일이나 링크 폴더는 다룰 수 없습니다.".to_string());
+pub(crate) fn ensure_no_symlink_along(root: &Path, rel: &Path) -> Result<(), String> {
+    fn reject_link(path: &Path) -> Result<(), String> {
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                Err("링크 파일이나 링크 폴더는 다룰 수 없습니다.".to_string())
+            }
+            Ok(_) => Ok(()),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(err) => Err(format!("프로젝트 경로 확인 실패: {err}")),
         }
+    }
+    let mut cur = root.to_path_buf();
+    reject_link(&cur)?;
+    for component in rel.components() {
+        let Component::Normal(name) = component else {
+            return Err("잘못된 프로젝트 내부 경로입니다.".to_string());
+        };
+        cur.push(name);
+        reject_link(&cur)?;
     }
     Ok(())
 }
@@ -160,11 +171,10 @@ pub fn write_card_file(root: &Path, unit_rel: &str, content: &str) -> Result<(),
     }
     let card_rel = PathBuf::from(unit_rel).join("CARD.md");
     ensure_no_symlink_along(root, &card_rel)?;
-    let full = root.join(&card_rel);
-    if let Some(parent) = full.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("폴더 만들기 실패: {e}"))?;
+    if !root.join(unit_rel).is_dir() {
+        return Err("저장할 블록 또는 통로 폴더를 찾을 수 없습니다.".to_string());
     }
-    fs::write(&full, content).map_err(|e| format!("카드 저장 실패: {e}"))
+    fs::write(root.join(card_rel), content).map_err(|e| format!("카드 저장 실패: {e}"))
 }
 
 pub fn parse_card(raw: &str) -> (String, String, String, Vec<ForbiddenRule>) {
@@ -285,6 +295,53 @@ pub fn read_app_main(root: &Path) -> String {
     fs::read_to_string(root.join("app/src/main.rs")).unwrap_or_default()
 }
 
+pub fn watch_fingerprint(root: &Path) -> String {
+    let mut files = Vec::new();
+    for dir in ["blocks", "doors", "app"] {
+        collect_watch_metadata(root, Path::new(dir), true, &mut files);
+    }
+    for file in [
+        "Cargo.toml",
+        "Cargo.lock",
+        ".agents/hooks.json",
+        ".claude/settings.json",
+        ".codex/hooks.json",
+        "target/check.html",
+    ] {
+        let rel = Path::new(file);
+        if ensure_no_symlink_along(root, rel).is_ok() {
+            collect_watch_metadata(root, rel, false, &mut files);
+        }
+    }
+    files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    let mut hasher = DefaultHasher::new();
+    files.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+fn collect_watch_metadata(
+    root: &Path,
+    rel: &Path,
+    recursive: bool,
+    files: &mut Vec<(PathBuf, u64, Option<SystemTime>)>,
+) {
+    let path = root.join(rel);
+    let Ok(meta) = fs::symlink_metadata(&path) else {
+        return;
+    };
+    if meta.is_file() {
+        files.push((rel.to_owned(), meta.len(), meta.modified().ok()));
+    } else if recursive
+        && meta.is_dir()
+        && !rel.ends_with("target")
+        && let Ok(entries) = fs::read_dir(path)
+    {
+        for entry in entries.flatten() {
+            collect_watch_metadata(root, &rel.join(entry.file_name()), true, files);
+        }
+    }
+}
+
 pub fn run_check(root: &Path, offline: bool) -> CheckResult {
     let mut cmd = Command::new("sh");
     cmd.arg("check");
@@ -397,6 +454,7 @@ pub fn run_cargo_update_workspace(root: &Path) -> Result<(), String> {
 }
 
 pub fn append_app_dependency(root: &Path, kind: &str, name: &str) -> Result<(), String> {
+    ensure_no_symlink_along(root, Path::new("app/Cargo.toml"))?;
     let manifest_path = root.join("app/Cargo.toml");
     let content = fs::read_to_string(&manifest_path)
         .map_err(|e| format!("app/Cargo.toml 읽기 실패: {e}"))?;
@@ -413,6 +471,12 @@ pub fn append_app_dependency(root: &Path, kind: &str, name: &str) -> Result<(), 
     }
     let updated = format!("{}\n", lines.join("\n"));
     fs::write(&manifest_path, updated).map_err(|e| format!("app/Cargo.toml 쓰기 실패: {e}"))
+}
+
+fn read_run_output(mut pipe: impl Read) -> io::Result<String> {
+    let mut bytes = Vec::new();
+    pipe.read_to_end(&mut bytes)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 pub fn run_app(root: &Path, args: &[String], stdin_text: &str) -> RunResult {
@@ -439,22 +503,30 @@ pub fn run_app(root: &Path, args: &[String], stdin_text: &str) -> RunResult {
         }
     };
 
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(stdin_text.as_bytes());
-    }
-
     let deadline = Instant::now() + Duration::from_secs(30);
+    let mut stdin = child.stdin.take().expect("piped stdin");
+    let stdout = child.stdout.take().expect("piped stdout");
+    let stderr = child.stderr.take().expect("piped stderr");
+    let input = stdin_text.to_owned();
+    thread::spawn(move || stdin.write_all(input.as_bytes()));
+    let stdout = thread::spawn(move || read_run_output(stdout));
+    let stderr = thread::spawn(move || read_run_output(stderr));
     loop {
         match child.try_wait() {
-            Ok(Some(_)) => {
-                return match child.wait_with_output() {
-                    Ok(out) => RunResult {
-                        exit_code: out.status.code().unwrap_or(1),
-                        stdout: String::from_utf8_lossy(&out.stdout).into_owned(),
-                        stderr: String::from_utf8_lossy(&out.stderr).into_owned(),
+            Ok(Some(status)) if stdout.is_finished() && stderr.is_finished() => {
+                let collect = |handle: thread::JoinHandle<io::Result<String>>| {
+                    handle
+                        .join()
+                        .unwrap_or_else(|_| Err(io::Error::other("출력 읽기 중단")))
+                };
+                return match (collect(stdout), collect(stderr)) {
+                    (Ok(stdout), Ok(stderr)) => RunResult {
+                        exit_code: status.code().unwrap_or(1),
+                        stdout,
+                        stderr,
                         timed_out: false,
                     },
-                    Err(err) => RunResult {
+                    (Err(err), _) | (_, Err(err)) => RunResult {
                         exit_code: 1,
                         stdout: String::new(),
                         stderr: format!("실행 결과를 읽지 못했습니다: {err}"),
@@ -462,7 +534,7 @@ pub fn run_app(root: &Path, args: &[String], stdin_text: &str) -> RunResult {
                     },
                 };
             }
-            Ok(None) => {
+            Ok(_) => {
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();

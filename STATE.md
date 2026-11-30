@@ -287,6 +287,13 @@
      - Antigravity 훅 계약 테스트(임시 사본의 `.agents/` 폴더에서 `.agents/hooks.json` 에 적힌 `PreToolUse`·`Stop` 명령을 실제 실행): `write_file` 틀 파일(`tools/check/src/main.rs`) 수정·`run_command`(`rm -rf check`) 차단(`decision: deny`), 블록 파일 수정 통과(빈 출력), 정상 사본 `Stop` 통과(`stop`), 깨진 카드 `Stop` 되돌림(`continue`), `continuationActive: true` 일 때 재차단 방지(`stop`) 6개 시나리오 전부 통과.
      - `cargo test --locked --manifest-path tools/studio/Cargo.toml` 5개(새 시험 `하네스_세팅_api가_빠진_훅_설정을_복원하고_점검을_통과시킨다` 포함) 전부 통과, clippy 경고 0, `./check --offline` 실패 0·종료 코드 2.
    - 미검증: Claude Code·Codex 실제 대화 세션에서의 시범 사용(사용자이 외부 세션에서 진행 예정).
+15. 2026-11-30 공방 실시간 감시 추가 및 오케스트레이션 교차 리뷰·보안 보강(`run-worker.sh` 로 Codex·Claude 병렬 리뷰 → Codex 구현 → `diff-auditor` 최종 감사).
+   - 바뀐 것:
+     - 실시간 자동 갱신: `project.rs` 의 `watch_fingerprint` 와 `GET /api/watch` 를 더하고, `ui.rs` 가 3초마다 파일 변경을 감지해 벽돌집·점검 상태를 자동 갱신한다(편집 중인 약속 카드 내용은 덮어쓰지 않고 보존).
+     - 보안·안정성 보강: `http.rs` 에 읽기 제한 시간·헤더 한도·로컬 Host/Origin/Content-Type 검증(CSRF 차단)·쓰기 잠금(Mutex)·보안 헤더를 적용했고, `ai.rs` 에 루프백 전용 `ollama_url` 제한·`curl --proto =http,https --globoff`·백업 실패 시 수정 중단·오류 응답 분리, `snapshot.rs` 에 심볼릭 링크 차단과 임시 백업 후 원자적 복원·롤백, `project.rs` 에 `run_app` 입출력 스레드 분리와 없는 부품 카드 생성 차단, `ui.rs` 에 공급자별 API 키 격리를 적용했다.
+   - 검증된 것:
+     - `cargo test --locked --manifest-path tools/studio/Cargo.toml` 단위 5개·통합 14개(총 19개) 전부 통과, clippy 경고 0, `./check --offline` 실패 0·종료 코드 2, `diff-auditor` 최종 감사 PASS.
+   - 미검증: 실제 브라우저 화면에서 Antigravity 가 파일을 고치는 동안 3초 폴링이 갱신되는 모습의 육안 확인.
 
 ## 명령
 

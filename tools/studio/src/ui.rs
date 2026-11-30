@@ -119,6 +119,7 @@ details.raw-log pre{white-space:pre-wrap;background:#f5efe6;padding:8px;border-r
     <span class="badge" id="projectBadge">불러오는 중...</span>
   </div>
   <div class="toolbar">
+    <button type="button" class="ghost" id="btnWatch" aria-pressed="true">실시간 감시 켜짐</button>
     <button class="ghost" id="btnAiConfig">AI 모델 설정</button>
     <button class="ghost" id="btnUndo">직전으로 되돌리기</button>
     <button class="ghost" id="btnCheck">다시 점검하기</button>
@@ -261,8 +262,10 @@ details.raw-log pre{white-space:pre-wrap;background:#f5efe6;padding:8px;border-r
 const appState = {
   data: null,
   selectedRel: '',
+  cardDirty: false,
+  cardRevision: 0,
   history: [],
-  ai: { provider: 'anthropic', model: '', api_key: '', ollama_url: 'http://127.0.0.1:11434' }
+  ai: { provider: 'anthropic', model: '', api_keys: {anthropic:'', gemini:'', openai:''}, ollama_url: 'http://127.0.0.1:11434' }
 };
 
 function esc(s){return String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
@@ -272,7 +275,9 @@ async function api(path, body){
   const opt = body === undefined ? {method:'GET'} : {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)};
   const res = await fetch(path, opt);
   const json = await res.json();
-  if(!json.ok) throw new Error(json.error || '요청 처리에 실패했습니다.');
+  if(!json.ok || json.error === true){
+    throw new Error(json.reply || (typeof json.error === 'string' && json.error) || '요청 처리에 실패했습니다.');
+  }
   return json;
 }
 
@@ -291,7 +296,6 @@ function renderState(data){
   const strip = document.getElementById('gateStrip');
   strip.innerHTML = (chk.gates||[]).map(g=>`<span class="gate-pill ${esc(g.status)}" title="${esc(g.detail)}">${esc(g.icon)} ${esc(g.name)}</span>`).join('');
 
-  renderHouse(data.units||[], chk);
   renderCatalog(data.catalog||[]);
   renderUnitSelect(data.units||[]);
   renderSnapshots(data.snapshots||[]);
@@ -328,7 +332,7 @@ function renderHouse(units, chk){
     </div>`;
 
   document.querySelectorAll('.unit-col').forEach(el=>{
-    el.onclick = ()=>{ appState.selectedRel = el.dataset.rel; loadCardEditor(appState.selectedRel); renderHouse(appState.data.units||[], appState.data.check||{}); };
+    el.onclick = ()=>selectUnit(el.dataset.rel);
   });
 }
 
@@ -356,22 +360,32 @@ function renderCatalog(items){
 function renderUnitSelect(units){
   const sel = document.getElementById('unitSelect');
   sel.innerHTML = units.map(u=>`<option value="${esc(u.rel)}">${esc(u.kind==='doors'?'창문':'벽돌')}: ${esc(u.name)}</option>`).join('');
-  if(!appState.selectedRel && units.length) appState.selectedRel = units[0].rel;
-  if(units.some(u=>u.rel === appState.selectedRel)){
-    sel.value = appState.selectedRel;
-    loadCardEditor(appState.selectedRel);
+  const selected = units.find(u=>u.rel === appState.selectedRel) || units[0];
+  selectUnit(selected?.rel || '');
+}
+
+function selectUnit(rel){
+  if(rel !== appState.selectedRel){
+    appState.selectedRel = rel;
+    appState.cardDirty = false;
+    appState.cardRevision++;
   }
+  document.getElementById('unitSelect').value = rel;
+  if(!appState.cardDirty) loadCardEditor(rel);
+  renderHouse(appState.data.units||[], appState.data.check||{});
 }
 
 function loadCardEditor(rel){
   const unit = (appState.data?.units||[]).find(u=>u.rel === rel);
-  if(!unit) return;
-  document.getElementById('unitSelect').value = rel;
-  document.getElementById('cardDoing').value = unit.doing || '';
-  document.getElementById('cardInput').value = unit.input || '';
-  document.getElementById('cardOutput').value = unit.output || '';
+  for(const id of ['cardDoing', 'cardInput', 'cardOutput', 'btnAddRule', 'btnSaveCard']){
+    document.getElementById(id).disabled = !unit;
+  }
+  document.getElementById('cardDoing').value = unit?.doing || '';
+  document.getElementById('cardInput').value = unit?.input || '';
+  document.getElementById('cardOutput').value = unit?.output || '';
   const list = document.getElementById('rulesList');
   list.innerHTML = '';
+  if(!unit) return;
   const rules = (unit.forbidden && unit.forbidden.length) ? unit.forbidden : [{id:'N1', text:''}];
   rules.forEach(r=>addRuleRow(r.id, r.text));
 }
@@ -445,7 +459,8 @@ function updateAiBadge(){
   const names = {anthropic:'Claude', gemini:'Gemini', openai:'OpenAI', ollama:'Ollama'};
   document.getElementById('aiProviderBadge').textContent = names[appState.ai.provider] || appState.ai.provider;
   const envKeys = appState.data?.env_keys || {};
-  document.getElementById('envKeyHint').textContent = envKeys[appState.ai.provider] ? '(환경 변수에 키 있음)' : '(키 필요)';
+  const editingProvider = document.getElementById('cfgProvider').value;
+  document.getElementById('envKeyHint').textContent = envKeys[editingProvider] ? '(환경 변수에 키 있음)' : '(키 필요)';
 }
 
 function appendMsg(role, text, proposals){
@@ -475,12 +490,21 @@ function appendMsg(role, text, proposals){
   log.scrollTop = log.scrollHeight;
 }
 
-document.getElementById('unitSelect').onchange = e=>{ appState.selectedRel = e.target.value; loadCardEditor(appState.selectedRel); renderHouse(appState.data.units||[], appState.data.check||{}); };
+function markCardDirty(){
+  appState.cardDirty = true;
+  appState.cardRevision++;
+}
+for(const id of ['cardDoing', 'cardInput', 'cardOutput', 'rulesList']){
+  document.getElementById(id).addEventListener('input', markCardDirty);
+}
+document.getElementById('unitSelect').onchange = e=>selectUnit(e.target.value);
 document.getElementById('btnAddRule').onclick = ()=>{
   const count = document.querySelectorAll('#rulesList .rule-row').length + 1;
   addRuleRow('N' + count, '');
+  markCardDirty();
 };
 document.getElementById('btnSaveCard').onclick = async ()=>{
+  const submittedRevision = appState.cardRevision;
   const forbidden = Array.from(document.querySelectorAll('#rulesList .rule-row')).map(row=>({
     id: row.querySelector('.rid').value.trim() || 'N1',
     text: row.querySelector('.rtxt').value.trim()
@@ -493,6 +517,7 @@ document.getElementById('btnSaveCard').onclick = async ()=>{
       output: document.getElementById('cardOutput').value,
       forbidden
     });
+    if(submittedRevision === appState.cardRevision) appState.cardDirty = false;
     renderState(res.state);
     toast('약속을 저장하고 다시 점검했습니다.');
   }catch(e){ toast(e.message); }
@@ -556,7 +581,7 @@ document.getElementById('chatForm').onsubmit = async e=>{
     const res = await api('/api/chat', {
       provider: appState.ai.provider,
       model: appState.ai.model,
-      api_key: appState.ai.api_key,
+      api_key: appState.ai.api_keys[appState.ai.provider] || '',
       ollama_url: appState.ai.ollama_url,
       message: msg,
       history: appState.history.slice(-8)
@@ -570,24 +595,66 @@ document.getElementById('chatForm').onsubmit = async e=>{
 };
 
 const modal = document.getElementById('aiModal');
-document.getElementById('btnAiConfig').onclick = ()=>{ modal.classList.add('open'); updateAiBadge(); };
+document.getElementById('btnAiConfig').onclick = ()=>{
+  document.getElementById('cfgProvider').value = appState.ai.provider;
+  document.getElementById('cfgModel').value = appState.ai.model;
+  document.getElementById('cfgOllamaUrl').value = appState.ai.ollama_url;
+  showProviderFields(appState.ai.provider);
+  modal.classList.add('open');
+};
 document.getElementById('btnCloseModal').onclick = ()=> modal.classList.remove('open');
-document.getElementById('cfgProvider').onchange = e=>{
-  const isOllama = e.target.value === 'ollama';
+function showProviderFields(provider){
+  const isOllama = provider === 'ollama';
+  document.getElementById('cfgApiKey').value = appState.ai.api_keys[provider] || '';
   document.getElementById('apiKeyGroup').style.display = isOllama ? 'none' : 'block';
   document.getElementById('ollamaGroup').style.display = isOllama ? 'block' : 'none';
-};
+  updateAiBadge();
+}
+document.getElementById('cfgProvider').onchange = e=>showProviderFields(e.target.value);
 document.getElementById('btnSaveModal').onclick = ()=>{
   appState.ai.provider = document.getElementById('cfgProvider').value;
   appState.ai.model = document.getElementById('cfgModel').value.trim();
-  appState.ai.api_key = document.getElementById('cfgApiKey').value.trim();
+  if(appState.ai.provider !== 'ollama'){
+    appState.ai.api_keys[appState.ai.provider] = document.getElementById('cfgApiKey').value.trim();
+  }
   appState.ai.ollama_url = document.getElementById('cfgOllamaUrl').value.trim();
   updateAiBadge();
   modal.classList.remove('open');
   toast('AI 모델 설정을 적용했습니다.');
 };
 
-api('/api/state').then(res=>renderState(res.state)).catch(e=>toast(e.message));
+let liveWatch = true;
+let watchGeneration = 0;
+let watchBusy = false;
+const watchButton = document.getElementById('btnWatch');
+watchButton.onclick = ()=>{
+  liveWatch = !liveWatch;
+  watchGeneration++;
+  watchButton.textContent = liveWatch ? '실시간 감시 켜짐' : '실시간 감시 꺼짐';
+  watchButton.setAttribute('aria-pressed', String(liveWatch));
+  watchButton.title = '';
+};
+
+async function pollWatch(){
+  if(!liveWatch || watchBusy) return;
+  watchBusy = true;
+  const generation = watchGeneration;
+  const rendered = appState.data;
+  const stillCurrent = ()=>generation === watchGeneration && rendered === appState.data;
+  try{
+    const watch = await api('/api/watch');
+    if(!stillCurrent()) return;
+    watchButton.title = '';
+    if(watch.fingerprint === rendered?.fingerprint) return;
+    const res = await api('/api/state');
+    if(stillCurrent()) renderState(res.state);
+  }catch(e){
+    if(stillCurrent()) watchButton.title = e.message;
+  }finally{ watchBusy = false; }
+}
+
+api('/api/state').then(res=>renderState(res.state)).catch(e=>toast(e.message))
+  .finally(()=>setInterval(pollWatch, 3000));
 </script>
 </body>
 </html>

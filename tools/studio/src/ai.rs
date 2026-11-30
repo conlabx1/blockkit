@@ -24,13 +24,23 @@ pub struct CardProposal {
     pub raw_card: String,
 }
 
+#[derive(Default)]
 pub struct ChatOutcome {
+    pub error: bool,
     pub reply: String,
     pub card_proposals: Vec<CardProposal>,
     pub applied_files: Vec<String>,
     pub added_catalog: Vec<String>,
     pub check_result: Option<project::CheckResult>,
     pub provider_used: String,
+}
+
+impl ChatOutcome {
+    fn failed(mut self, message: String) -> Self {
+        self.error = true;
+        self.reply = message;
+        self
+    }
 }
 
 pub fn env_key_status() -> Value {
@@ -124,6 +134,7 @@ fn build_system_prompt(root: &Path) -> String {
 
 fn curl_escape(value: &str) -> String {
     value
+        .replace('\0', "")
         .replace('\\', "\\\\")
         .replace('"', "\\\"")
         .replace(['\r', '\n'], " ")
@@ -142,7 +153,13 @@ fn call_curl_json(url: &str, headers: &[(&str, &str)], body: &Value) -> Result<V
     }
 
     let body_bytes = body.to_string();
-    let mut child = Command::new("curl")
+    let mut curl = Command::new("curl");
+    curl.args(["-q", "--proto", "=http,https", "--globoff"]);
+    if url.starts_with("http://") {
+        // 로컬 Ollama에는 시스템 프록시를 거치지 않고 연결한다.
+        curl.args(["--noproxy", "*"]);
+    }
+    let mut child = curl
         .args(["-K", "-", "--data-binary", &body_bytes])
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -166,6 +183,30 @@ fn call_curl_json(url: &str, headers: &[(&str, &str)], body: &Value) -> Result<V
     let text = String::from_utf8_lossy(&out.stdout);
     serde_json::from_str(&text)
         .map_err(|e| format!("AI 응답 형식을 읽지 못했습니다: {e}"))
+}
+
+fn ollama_base_url(value: &str) -> Result<&str, String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok("http://127.0.0.1:11434");
+    }
+    let base = value.strip_suffix('/').unwrap_or(value);
+    if let Some(authority) = base.strip_prefix("http://") {
+        for host in ["127.0.0.1", "localhost", "[::1]"] {
+            if authority == host {
+                return Ok(base);
+            }
+            if let Some(port) = authority
+                .strip_prefix(host)
+                .and_then(|suffix| suffix.strip_prefix(':'))
+                && port.bytes().all(|b| b.is_ascii_digit())
+                && port.parse::<u16>().is_ok()
+            {
+                return Ok(base);
+            }
+        }
+    }
+    Err("Ollama 주소는 http://127.0.0.1, http://localhost 또는 http://[::1]과 선택적 포트만 사용할 수 있습니다.".into())
 }
 
 fn call_model(
@@ -284,11 +325,6 @@ fn call_model(
                 .ok_or_else(|| "Gemini 응답에서 답변을 찾지 못했습니다.".to_string())
         }
         "ollama" => {
-            let base = if ollama_url.trim().is_empty() {
-                "http://127.0.0.1:11434"
-            } else {
-                ollama_url.trim().trim_end_matches('/')
-            };
             let mut msgs = vec![json!({ "role": "system", "content": system })];
             for (role, content) in messages {
                 msgs.push(json!({
@@ -302,7 +338,7 @@ fn call_model(
                 "stream": false,
                 "format": "json"
             });
-            let url = format!("{base}/api/chat");
+            let url = format!("{ollama_url}/api/chat");
             let resp = call_curl_json(&url, &[], &body)?;
             resp.get("message")
                 .and_then(|m| m.get("content"))
@@ -340,16 +376,23 @@ pub fn run_chat(root: &Path, input: ChatInput) -> ChatOutcome {
     };
     let model = default_model(&provider, &input.model);
     let api_key = resolve_key(&provider, &input.api_key);
+    let mut outcome = ChatOutcome {
+        provider_used: format!("{provider}/{model}"),
+        ..Default::default()
+    };
+    let ollama_url = if provider == "ollama" {
+        match ollama_base_url(&input.ollama_url) {
+            Ok(base) => base,
+            Err(err) => return outcome.failed(err),
+        }
+    } else {
+        ""
+    };
     let system = build_system_prompt(root);
 
     let mut messages = input.history;
     messages.push(("user".to_string(), input.message));
 
-    let mut applied_files = Vec::new();
-    let mut added_catalog = Vec::new();
-    let mut card_proposals = Vec::new();
-    let mut final_reply = String::new();
-    let mut last_check: Option<project::CheckResult> = None;
     let mut snap_created = false;
 
     for attempt in 0..3 {
@@ -357,56 +400,50 @@ pub fn run_chat(root: &Path, input: ChatInput) -> ChatOutcome {
             &provider,
             &model,
             &api_key,
-            &input.ollama_url,
+            ollama_url,
             &system,
             &messages,
         ) {
             Ok(t) => t,
-            Err(err) => {
-                return ChatOutcome {
-                    reply: err,
-                    card_proposals,
-                    applied_files,
-                    added_catalog,
-                    check_result: last_check,
-                    provider_used: format!("{provider}/{model}"),
-                };
-            }
+            Err(err) => return outcome.failed(err),
         };
 
         let Some(parsed) = extract_json_object(&raw_text) else {
-            return ChatOutcome {
-                reply: raw_text,
-                card_proposals,
-                applied_files,
-                added_catalog,
-                check_result: last_check,
-                provider_used: format!("{provider}/{model}"),
-            };
+            outcome.reply = raw_text;
+            return outcome;
         };
 
-        final_reply = parsed
+        outcome.reply = parsed
             .get("reply")
             .and_then(Value::as_str)
             .unwrap_or("요청을 처리했습니다.")
             .to_string();
 
+        let changes_requested = ["add_catalog", "file_writes"].into_iter().any(|key| {
+            parsed
+                .get(key)
+                .and_then(Value::as_array)
+                .is_some_and(|items| !items.is_empty())
+        });
+        if changes_requested && !snap_created {
+            if let Err(err) = snapshot::create(root, "ai_change") {
+                return outcome.failed(err);
+            }
+            snap_created = true;
+        }
+
         if let Some(cat_arr) = parsed.get("add_catalog").and_then(Value::as_array) {
             for item in cat_arr {
-                if let Some(id) = item.as_str() {
-                    if !snap_created {
-                        let _ = snapshot::create(root, "ai_change");
-                        snap_created = true;
-                    }
-                    if catalog::add_unit(root, id).is_ok() {
-                        added_catalog.push(id.to_string());
-                    }
+                if let Some(id) = item.as_str()
+                    && catalog::add_unit(root, id).is_ok()
+                {
+                    outcome.added_catalog.push(id.to_string());
                 }
             }
         }
 
         if let Some(props) = parsed.get("card_proposals").and_then(Value::as_array) {
-            card_proposals.clear();
+            outcome.card_proposals.clear();
             for prop in props {
                 let unit_rel = prop
                     .get("unit_rel")
@@ -455,7 +492,7 @@ pub fn run_chat(root: &Path, input: ChatInput) -> ChatOutcome {
                     }
                 }
                 let raw_card = project::format_card(&doing, &inp, &output, &forbidden);
-                card_proposals.push(CardProposal {
+                outcome.card_proposals.push(CardProposal {
                     unit_rel,
                     title,
                     doing,
@@ -473,10 +510,6 @@ pub fn run_chat(root: &Path, input: ChatInput) -> ChatOutcome {
         if let Some(writes) = parsed.get("file_writes").and_then(Value::as_array)
             && !writes.is_empty()
         {
-            if !snap_created {
-                let _ = snapshot::create(root, "ai_change");
-                snap_created = true;
-            }
             for w in writes {
                 let Some(path) = w.get("path").and_then(Value::as_str) else {
                     continue;
@@ -490,8 +523,8 @@ pub fn run_chat(root: &Path, input: ChatInput) -> ChatOutcome {
                         if path.ends_with("Cargo.toml") {
                             need_lock_update = true;
                         }
-                        if !applied_files.iter().any(|p| p == path) {
-                            applied_files.push(path.to_string());
+                        if !outcome.applied_files.iter().any(|p| p == path) {
+                            outcome.applied_files.push(path.to_string());
                         }
                     }
                     Err(e) => write_errors.push(e),
@@ -503,10 +536,10 @@ pub fn run_chat(root: &Path, input: ChatInput) -> ChatOutcome {
             let _ = project::run_cargo_update_workspace(root);
         }
 
-        if wrote_any || !added_catalog.is_empty() {
+        if wrote_any || !outcome.added_catalog.is_empty() {
             let check = project::run_check(root, true);
             let failed = check.exit_code == 1;
-            last_check = Some(check.clone());
+            outcome.check_result = Some(check.clone());
             if failed && attempt < 2 {
                 let snippet: String = check.raw_output.chars().take(1800).collect();
                 messages.push(("assistant".to_string(), raw_text));
@@ -521,21 +554,14 @@ pub fn run_chat(root: &Path, input: ChatInput) -> ChatOutcome {
         }
 
         if !write_errors.is_empty() {
-            final_reply.push_str("\n\n(참고: 안전 규칙상 일부 파일은 수정하지 않았습니다: ");
-            final_reply.push_str(&write_errors.join(", "));
-            final_reply.push(')');
+            outcome.reply.push_str("\n\n(참고: 안전 규칙상 일부 파일은 수정하지 않았습니다: ");
+            outcome.reply.push_str(&write_errors.join(", "));
+            outcome.reply.push(')');
         }
         break;
     }
 
-    ChatOutcome {
-        reply: final_reply,
-        card_proposals,
-        applied_files,
-        added_catalog,
-        check_result: last_check,
-        provider_used: format!("{provider}/{model}"),
-    }
+    outcome
 }
 
 pub fn proposal_to_json(p: &CardProposal) -> Value {
@@ -553,4 +579,39 @@ pub fn proposal_to_json(p: &CardProposal) -> Value {
         "forbidden": rules,
         "raw_card": p.raw_card,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ollama는_로컬_주소와_포트만_받는다() {
+        for base in [
+            "http://127.0.0.1",
+            "http://localhost:11434",
+            "http://[::1]",
+            "http://[::1]:11434",
+        ] {
+            assert_eq!(ollama_base_url(base).unwrap(), base);
+            assert_eq!(ollama_base_url(&format!("{base}/")).unwrap(), base);
+        }
+        assert_eq!(ollama_base_url("").unwrap(), "http://127.0.0.1:11434");
+        for invalid in [
+            "https://localhost",
+            "http://localhost:65536",
+            "http://localhost:",
+            "http://localhost.invalid",
+            "http://127.0.0.1/path",
+            "http://[::1]?query",
+            "http://user@localhost",
+        ] {
+            assert!(ollama_base_url(invalid).is_err(), "{invalid}");
+        }
+    }
+
+    #[test]
+    fn curl_설정에서_nul을_제거하고_특수문자를_처리한다() {
+        assert_eq!(curl_escape("abc\0\\\"\r\n"), "abc\\\\\\\"  ");
+    }
 }

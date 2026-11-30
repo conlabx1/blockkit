@@ -4,7 +4,7 @@ use std::env;
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 
 fn parse_args() -> Result<(PathBuf, Option<u16>, bool), String> {
@@ -94,13 +94,15 @@ fn main() -> ExitCode {
     }
 
     let shared_root = Arc::new(root);
+    let write_lock = Arc::new(Mutex::new(()));
     for stream in listener.incoming() {
         let Ok(stream) = stream else {
             continue;
         };
         let root_ref = Arc::clone(&shared_root);
+        let lock = Arc::clone(&write_lock);
         thread::spawn(move || {
-            http::handle_connection(stream, &root_ref);
+            http::handle_connection(stream, &root_ref, lock);
         });
     }
 

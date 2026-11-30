@@ -191,6 +191,7 @@ pub fn apply(root: &Path, id: &str) -> Result<String, String> {
     if !spec.can_apply {
         return Err("Hermes 설정은 내 홈 폴더(~/.hermes/config.yaml)에 직접 복사해 붙여 넣어야 합니다.".to_string());
     }
+    crate::project::ensure_no_symlink_along(root, Path::new(spec.file))?;
     let target = root.join(spec.file);
     if let Some(parent) = target.parent() {
         fs::create_dir_all(parent).map_err(|e| format!("설정 폴더 생성 실패: {e}"))?;

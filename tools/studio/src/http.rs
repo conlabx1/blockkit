@@ -3,11 +3,16 @@ use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
+const MAX_HEADER_BYTES: u64 = 64 * 1024;
+const MAX_HEADER_LINES: usize = 100;
 
 pub fn build_state_json(root: &Path, check_opt: Option<project::CheckResult>) -> Value {
     let check = check_opt.unwrap_or_else(|| project::run_check(root, true));
+    let fingerprint = project::watch_fingerprint(root);
     let units: Vec<Value> = project::scan_units(root)
         .iter()
         .map(project::unit_to_json)
@@ -24,6 +29,7 @@ pub fn build_state_json(root: &Path, check_opt: Option<project::CheckResult>) ->
         .to_string();
 
     json!({
+        "fingerprint": fingerprint,
         "project_name": project_name,
         "units": units,
         "check": project::check_to_json(&check),
@@ -34,17 +40,19 @@ pub fn build_state_json(root: &Path, check_opt: Option<project::CheckResult>) ->
     })
 }
 
-fn send_response(stream: &mut TcpStream, status: u16, content_type: &str, body: &[u8]) {
+fn send_response(stream: &mut impl Write, status: u16, content_type: &str, body: &[u8]) {
     let reason = match status {
         200 => "OK",
         400 => "Bad Request",
+        403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
         413 => "Payload Too Large",
+        415 => "Unsupported Media Type",
         _ => "Internal Server Error",
     };
     let header = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
         body.len()
     );
     let _ = stream.write_all(header.as_bytes());
@@ -52,63 +60,116 @@ fn send_response(stream: &mut TcpStream, status: u16, content_type: &str, body: 
     let _ = stream.flush();
 }
 
-fn send_json(stream: &mut TcpStream, status: u16, value: &Value) {
+fn send_json(stream: &mut impl Write, status: u16, value: &Value) {
     let body = value.to_string();
     send_response(stream, status, "application/json; charset=utf-8", body.as_bytes());
 }
 
-fn send_err(stream: &mut TcpStream, status: u16, msg: &str) {
+fn send_err(stream: &mut impl Write, status: u16, msg: &str) {
     send_json(stream, status, &json!({ "ok": false, "error": msg }));
 }
 
-fn read_http_request(stream: &mut TcpStream) -> Result<(String, String, Vec<u8>), (u16, String)> {
-    let cloned = stream
-        .try_clone()
-        .map_err(|e| (500, format!("연결 읽기 실패: {e}")))?;
-    let mut reader = BufReader::new(cloned);
+type HttpError = (u16, String);
 
-    let mut request_line = String::new();
-    let read_bytes = reader
-        .read_line(&mut request_line)
-        .map_err(|e| (400, format!("요청 줄 읽기 실패: {e}")))?;
-    if read_bytes == 0 {
-        return Err((400, "빈 요청입니다.".to_string()));
+fn read_head_line(reader: &mut impl BufRead) -> Result<String, HttpError> {
+    let mut line = String::new();
+    reader
+        .read_line(&mut line)
+        .map_err(|e| (400, format!("요청 헤더 읽기 실패: {e}")))?;
+    if line.pop() != Some('\n') {
+        return Err((400, "요청 헤더가 끝나지 않았거나 64KB를 넘었습니다.".into()));
     }
+    if line.ends_with('\r') {
+        line.pop();
+    }
+    Ok(line)
+}
 
-    let mut parts = request_line.split_whitespace();
-    let method = parts.next().unwrap_or("").to_string();
-    let target = parts.next().unwrap_or("/").to_string();
-    let path = target.split('?').next().unwrap_or("/").to_string();
-
-    let mut content_length: usize = 0;
-    loop {
-        let mut line = String::new();
-        let n = reader
-            .read_line(&mut line)
-            .map_err(|e| (400, format!("헤더 읽기 실패: {e}")))?;
-        if n == 0 || line == "\r\n" || line == "\n" {
+fn read_request_head(
+    reader: &mut impl BufRead,
+    port: u16,
+) -> Result<(String, String, usize), HttpError> {
+    let mut head = reader.take(MAX_HEADER_BYTES);
+    let request_line = read_head_line(&mut head)?;
+    let mut parts = request_line.split_ascii_whitespace();
+    let (Some(method), Some(target), Some("HTTP/1.0" | "HTTP/1.1"), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err((400, "요청 줄이 올바르지 않습니다.".into()));
+    };
+    let allowed_hosts = [format!("127.0.0.1:{port}"), format!("localhost:{port}")];
+    let local_host = |host: &str| allowed_hosts.iter().any(|h| h.eq_ignore_ascii_case(host));
+    let mut has_host = false;
+    let mut content_length = None;
+    for count in 0..=MAX_HEADER_LINES {
+        let line = read_head_line(&mut head)?;
+        if line.is_empty() {
             break;
         }
-        if let Some((k, v)) = line.split_once(':')
-            && k.trim().eq_ignore_ascii_case("Content-Length")
-        {
-            content_length = v
-                .trim()
+        if count == MAX_HEADER_LINES {
+            return Err((400, "요청 헤더가 100줄을 넘었습니다.".into()));
+        }
+        let (key, value) = line
+            .split_once(':')
+            .filter(|(k, _)| {
+                !k.is_empty() && !k.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control())
+            })
+            .ok_or_else(|| (400, "잘못된 요청 헤더입니다.".to_string()))?;
+        let value = value.trim_matches([' ', '\t']);
+        if key.eq_ignore_ascii_case("Content-Length") {
+            if content_length.is_some() || !value.bytes().all(|b| b.is_ascii_digit()) {
+                return Err((400, "잘못되거나 중복된 Content-Length입니다.".into()));
+            }
+            let length = value
                 .parse::<usize>()
                 .map_err(|_| (400, "잘못된 Content-Length입니다.".to_string()))?;
-            if content_length > MAX_BODY_BYTES {
-                return Err((413, "요청 크기가 2MB를 넘었습니다.".to_string()));
+            if length > MAX_BODY_BYTES {
+                return Err((413, "요청 크기가 2MB를 넘었습니다.".into()));
+            }
+            content_length = Some(length);
+        } else if key.eq_ignore_ascii_case("Transfer-Encoding") {
+            return Err((400, "Transfer-Encoding을 지원하지 않습니다.".into()));
+        } else if method == "POST" {
+            if key.eq_ignore_ascii_case("Host") {
+                if has_host || !local_host(value) {
+                    return Err((403, "허용되지 않은 Host입니다.".into()));
+                }
+                has_host = true;
+            } else if key.eq_ignore_ascii_case("Origin") || key.eq_ignore_ascii_case("Referer") {
+                let origin = value.strip_prefix("http://").unwrap_or("");
+                let authority = if key.eq_ignore_ascii_case("Referer") {
+                    origin.split(['/', '?', '#']).next().unwrap_or("")
+                } else {
+                    origin
+                };
+                if !local_host(authority) {
+                    return Err((403, "외부 페이지의 요청을 허용하지 않습니다.".into()));
+                }
+            } else if key.eq_ignore_ascii_case("Content-Type") {
+                let mime = value.split(';').next().unwrap_or("").trim();
+                if !mime.eq_ignore_ascii_case("application/json") {
+                    return Err((415, "application/json 형식으로 보내 주세요.".into()));
+                }
             }
         }
     }
-
-    let mut body = vec![0u8; content_length];
-    if content_length > 0 {
-        reader
-            .read_exact(&mut body)
-            .map_err(|e| (400, format!("본문 읽기 실패: {e}")))?;
+    if method == "POST" && !has_host {
+        return Err((403, "로컬 Host 헤더가 필요합니다.".into()));
     }
+    let path = target.split('?').next().unwrap_or(target);
+    Ok((method.to_string(), path.to_string(), content_length.unwrap_or(0)))
+}
 
+fn read_http_request(
+    stream: &mut impl Read,
+    port: u16,
+) -> Result<(String, String, Vec<u8>), HttpError> {
+    let mut reader = BufReader::new(stream);
+    let (method, path, length) = read_request_head(&mut reader, port)?;
+    let mut body = vec![0u8; length];
+    reader
+        .read_exact(&mut body)
+        .map_err(|e| (400, format!("본문 읽기 실패: {e}")))?;
     Ok((method, path, body))
 }
 
@@ -119,13 +180,43 @@ fn parse_json_body(body: &[u8]) -> Result<Value, String> {
     serde_json::from_slice(body).map_err(|e| format!("JSON 형식이 올바르지 않습니다: {e}"))
 }
 
-pub fn handle_connection(mut stream: TcpStream, root: &Path) {
-    let (method, path, body) = match read_http_request(&mut stream) {
+pub fn handle_connection(mut stream: TcpStream, root: &Path, write_lock: Arc<Mutex<()>>) {
+    if let Err(e) = stream.set_read_timeout(Some(Duration::from_secs(10))) {
+        return send_err(&mut stream, 500, &format!("연결 제한 시간 설정 실패: {e}"));
+    }
+    let port = match stream.local_addr() {
+        Ok(addr) => addr.port(),
+        Err(e) => return send_err(&mut stream, 500, &format!("서버 주소 확인 실패: {e}")),
+    };
+    handle_http(stream, root, port, write_lock);
+}
+
+pub fn handle_http(
+    mut stream: impl Read + Write,
+    root: &Path,
+    port: u16,
+    write_lock: Arc<Mutex<()>>,
+) {
+    let (method, path, body) = match read_http_request(&mut stream, port) {
         Ok(req) => req,
         Err((code, msg)) => {
             send_err(&mut stream, code, &msg);
             return;
         }
+    };
+
+    let mutates = matches!(
+        path.as_str(),
+        "/api/card/save" | "/api/proposal/apply" | "/api/catalog/add"
+            | "/api/undo" | "/api/harness/setup" | "/api/chat"
+    );
+    let _guard = if method == "POST" && mutates {
+        match write_lock.lock() {
+            Ok(guard) => Some(guard),
+            Err(_) => return send_err(&mut stream, 500, "프로젝트의 쓰기 잠금을 얻지 못했습니다."),
+        }
+    } else {
+        None
     };
 
     match (method.as_str(), path.as_str()) {
@@ -135,6 +226,10 @@ pub fn handle_connection(mut stream: TcpStream, root: &Path) {
         ("GET", "/api/state") => {
             let state = build_state_json(root, None);
             send_json(&mut stream, 200, &json!({ "ok": true, "state": state }));
+        }
+        ("GET", "/api/watch") => {
+            let fingerprint = project::watch_fingerprint(root);
+            send_json(&mut stream, 200, &json!({ "ok": true, "fingerprint": fingerprint }));
         }
         ("POST", "/api/check") => {
             let payload = match parse_json_body(&body) {
@@ -336,6 +431,13 @@ pub fn handle_connection(mut stream: TcpStream, root: &Path) {
                     history,
                 },
             );
+            if outcome.error {
+                return send_json(&mut stream, 400, &json!({
+                    "ok": false,
+                    "error": true,
+                    "reply": outcome.reply,
+                }));
+            }
             let proposals: Vec<Value> = outcome
                 .card_proposals
                 .iter()
@@ -347,6 +449,7 @@ pub fn handle_connection(mut stream: TcpStream, root: &Path) {
                 200,
                 &json!({
                     "ok": true,
+                    "error": false,
                     "reply": outcome.reply,
                     "provider_used": outcome.provider_used,
                     "applied_files": outcome.applied_files,
@@ -362,5 +465,38 @@ pub fn handle_connection(mut stream: TcpStream, root: &Path) {
         _ => {
             send_err(&mut stream, 405, "지원하지 않는 요청 방식입니다.");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 헤더_줄수와_바이트_한도를_적용한다() {
+        let start = "GET / HTTP/1.1\r\n";
+        let request = |lines: usize| format!("{start}{}\r\n", "X: 1\r\n".repeat(lines));
+        assert!(read_http_request(&mut request(100).as_bytes(), 4173).is_ok());
+        assert_eq!(read_http_request(&mut request(101).as_bytes(), 4173).unwrap_err().0, 400);
+
+        let remaining = MAX_HEADER_BYTES as usize - start.len() - "X: \r\n\r\n".len();
+        let request = |size: usize| format!("{start}X: {}\r\n\r\n", "a".repeat(size));
+        assert!(read_http_request(&mut request(remaining).as_bytes(), 4173).is_ok());
+        assert_eq!(read_http_request(&mut request(remaining + 1).as_bytes(), 4173).unwrap_err().0, 400);
+    }
+
+    #[test]
+    fn 본문_길이는_한번만_받고_전송_인코딩은_거부한다() {
+        for extra in ["content-length: 0", "Transfer-Encoding: chunked"] {
+            let req = format!("GET / HTTP/1.1\r\nContent-Length: 0\r\n{extra}\r\n\r\n");
+            assert_eq!(read_http_request(&mut req.as_bytes(), 4173).unwrap_err().0, 400);
+        }
+    }
+
+    #[test]
+    fn 같은_출처의_페이지가_보낸_json_본문을_읽는다() {
+        let req = "POST /api/undo HTTP/1.1\r\nHost: localhost:4173\r\nOrigin: http://localhost:4173\r\nReferer: http://localhost:4173/\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: 2\r\n\r\n{}";
+        let (_, _, body) = read_http_request(&mut req.as_bytes(), 4173).expect("로컬 페이지 요청 허용");
+        assert_eq!(body, b"{}");
     }
 }
