@@ -64,12 +64,23 @@ not_started() {
     exit 0
 }
 
+guarded() {
+    [ -n "$guard" ] || not_started "$1"
+    reason="blockkit 지킴이가 이 명령을 막았습니다. $1 틀을 바꿔야 하면 주인에게 알리십시오."
+    case $dialect in
+    codex) printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' "$reason" ;;
+    antigravity) printf '{"decision":"deny","reason":"%s"}\n' "$reason" ;;
+    hermes) printf '{"decision":"block","reason":"%s"}\n' "$reason" ;;
+    esac
+    exit 0
+}
+
 # 이 두 가지는 점검 명령이 빌드되기 전에 효력이 생긴다(컴파일러와 빌드 설정 바꾸기). 그래서 점검 명령 안의 관문으로는 막지 못한다.
 if [ -e .cargo ]; then
-    not_started '프로젝트에 .cargo 가 있습니다. 빌드를 바꾸는 설정은 프로젝트에 둘 수 없습니다.'
+    guarded '프로젝트에 .cargo 가 있습니다. 빌드를 바꾸는 설정은 프로젝트에 둘 수 없습니다.'
 fi
 if [ -e rust-toolchain ]; then
-    not_started '프로젝트에 rust-toolchain 파일이 있습니다. Rust 버전은 rust-toolchain.toml 로만 고정합니다.'
+    guarded '프로젝트에 rust-toolchain 파일이 있습니다. Rust 버전은 rust-toolchain.toml 로만 고정합니다.'
 fi
 
 # 훅은 PATH 가 짧은 환경에서 돌 수 있어서 흔한 설치 위치를 직접 본다.

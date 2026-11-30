@@ -1142,6 +1142,18 @@ fn 멈춘_훅은_시간_한도에서_막는_답을_내고_끝난다() {
 }
 
 #[test]
+fn 아주_큰_시간_한도도_감시_스레드를_죽이지_않는다() {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_check"));
+    let mut child = command.args(["--hook", "--limit", "18446744073709551615", "--root", "/nonexistent-blockkit-root"]).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
+    let held_open = child.stdin.take();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    drop(held_open);
+    let done = child.wait_with_output().unwrap();
+    let errors = String::from_utf8_lossy(&done.stderr);
+    assert!(!errors.contains("overflow"), "{errors}");
+}
+
+#[test]
 fn 멈춘_점검은_그림도_실패_페이지로_바꾼다() {
     let project = Project::new();
     project.passes();
@@ -1370,6 +1382,31 @@ fn 실행기는_빌드를_바꾸는_설정이_프로젝트에_있으면_빌드_�
         assert_eq!(code, 1, "{output}");
         assert!(output.starts_with(&format!("❌ 점검: 시작하지 못했습니다. {expected}")), "{output}");
         assert_eq!(serde_json::from_str::<Value>(&launcher.run(&["--hook"], "{}").1).unwrap()["decision"], "block");
+        let (code, output) = launcher.run(&["--guard", "codex"], "{}");
+        assert_eq!(code, 0);
+        let reply: Value = serde_json::from_str(&output).unwrap();
+        assert_eq!(reply["hookSpecificOutput"]["permissionDecision"], "deny");
+        assert!(reply["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().contains(expected), "{output}");
+        assert_eq!(serde_json::from_str::<Value>(&launcher.run(&["--guard", "antigravity"], "{}").1).unwrap()["decision"], "deny");
+        assert_eq!(serde_json::from_str::<Value>(&launcher.run(&["--guard", "hermes"], "{}").1).unwrap()["decision"], "block");
         assert_eq!(launcher.recorded("args"), "");
+    }
+}
+
+#[test]
+fn 지킴이는_읽지_못한_도구_호출을_막고_빈_입력과_모르는_하네스는_판정하지_않는다() {
+    let deep = format!("{{\"tool_name\": \"Bash\", \"tool_input\": {{\"command\": \"ls\", \"pad\": {}{}}}}}", "[".repeat(129), "]".repeat(129));
+    let guard = |harness: &str, input: &str| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_check"));
+        command.args(["--guard", harness, "--root", "/nonexistent-blockkit-root"]);
+        output_of(command, input)
+    };
+    for harness in ["codex", "hermes", "antigravity"] {
+        let (code, output) = guard(harness, &deep);
+        assert_eq!(code, 0);
+        assert!(output.contains("읽지 못한 도구 호출"), "{harness} {output}");
+    }
+    for (harness, input) in [("codex", ""), ("codex", " \n"), ("claude", deep.as_str()), ("codex", "{\"tool_name\": \"Bash\", \"tool_input\": {\"command\": \"ls\"}}")] {
+        assert_eq!(guard(harness, input), (0, String::new()), "{harness} {input:.40}");
     }
 }

@@ -200,20 +200,24 @@ fn main() -> ExitCode {
     if let Some(at) = args.iter().position(|arg| arg == "--guard") {
         let mut input = String::new();
         let _ = std::io::stdin().read_to_string(&mut input);
-        let data = serde_json::from_str(&input).unwrap_or(Value::Null);
         let harness = args.get(at + 1).map_or("", String::as_str);
         let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-        if let Some(path) = value("--root").and_then(|root| guard::Guard::new(Path::new(root), &home).judge(harness, &data)) {
+        let found = match serde_json::from_str::<Value>(&input) {
+            Ok(data) => value("--root").and_then(|root| guard::Guard::new(Path::new(root), &home).judge(harness, &data)),
+            Err(_) if !input.trim().is_empty() && ["codex", "hermes", "antigravity"].contains(&harness) => Some("읽지 못한 도구 호출".to_string()),
+            Err(_) => None,
+        };
+        if let Some(path) = found {
             println!("{}", guard::reply(harness, &path));
         }
         return ExitCode::SUCCESS;
     }
     // 훅의 시간 한도(.claude/settings.json 의 300초)보다 먼저 스스로 끝나야 결과를 알릴 수 있다.
-    let limit = value("--limit").and_then(|seconds| seconds.parse().ok()).unwrap_or(240);
+    let limit: u64 = value("--limit").and_then(|seconds| seconds.parse().ok()).unwrap_or(240);
     // 점검이 어디선가 멈춰도 실패로 끝나게 한다. 훅이 시간 한도에 걸려 끊기면 막지도 알리지도 못한 채 지나간다.
     let root = value("--root").map(PathBuf::from);
     thread::spawn(move || {
-        thread::sleep(Duration::from_secs(limit + 5 + limit / 16));
+        thread::sleep(Duration::from_secs(limit.saturating_add(5).saturating_add(limit / 16)));
         let reason = "시간 안에 끝나지 않았습니다.";
         let (code, output) = root.map_or_else(|| not_started(reason), |root| stopped(&root, reason));
         std::process::exit(report(hook, code, &output).into());

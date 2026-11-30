@@ -1,42 +1,83 @@
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
-const LOCKED_FILES: [&str; 5] = ["check", "rust-toolchain.toml", "rust-toolchain", ".claude/settings.json", ".agents/hooks.json"];
-const LOCKED_DIRS: [&str; 3] = ["tools/check", ".cargo", ".codex"];
-const HOLDERS: [&str; 4] = ["tools", ".claude", ".agents", ""];
+const LOCKED_FILES: [&str; 3] = ["check", "rust-toolchain.toml", "rust-toolchain"];
+const LOCKED_DIRS: [&str; 5] = ["tools/check", ".cargo", ".codex", ".claude", ".agents"];
+const HOLDERS: [&str; 2] = ["tools", ""];
 const BUILT: &str = "tools/check/target";
-const WRITERS: [&str; 23] = [
+const WRITERS: [&str; 24] = [
     "rm", "rmdir", "unlink", "mv", "cp", "ln", "tee", "sed", "gsed", "perl", "dd", "chmod", "chown", "chflags", "xattr", "truncate", "touch", "install",
-    "rsync", "ditto", "patch", "shred", "mkdir",
+    "rsync", "ditto", "patch", "shred", "mkdir", "trash",
 ];
+const SQUEEZERS: [&str; 10] = ["gzip", "gunzip", "bzip2", "bunzip2", "xz", "unxz", "zstd", "unzstd", "compress", "uncompress"];
 const FETCHERS: [&str; 2] = ["curl", "wget"];
 const SAVES: [&str; 8] = ["--output", "--dump-header", "--cookie-jar", "--trace", "--stderr", "--directory-prefix", "--append-output", "--save-cookies"];
-const GIT_WRITERS: [&str; 6] = ["rm", "mv", "checkout", "restore", "apply", "clean"];
-const PREFIXES: [&str; 16] = ["sudo", "env", "xargs", "command", "exec", "nohup", "time", "nice", "then", "do", "else", "elif", "if", "while", "until", "!"];
+const SAVE_LETTERS: [char; 6] = ['o', 'O', 'D', 'c', 'P', 'a'];
+const GIT_WRITERS: [&str; 8] = ["rm", "mv", "checkout", "restore", "apply", "clean", "init", "checkout-index"];
+const PREFIXES: [&str; 19] = ["sudo", "env", "xargs", "command", "exec", "nohup", "time", "nice", "then", "do", "else", "elif", "if", "while", "until", "!", "{", "builtin", "timeout"];
+const COMPOUNDS: [&str; 8] = ["for", "select", "case", "while", "until", "if", "{", "function"];
+const OPENERS: [&str; 6] = ["in", "[[", "for", "<", ">", "=~"];
 const SHELLS: [&str; 6] = ["sh", "bash", "zsh", "dash", "ksh", "eval"];
 const INTERPRETERS: [&str; 10] = ["python", "python3", "node", "ruby", "perl", "osascript", "swift", "php", "awk", "gawk"];
 const PATH_KEYS: [&str; 6] = ["path", "file", "target", "dir", "dest", "uri"];
 const COMMAND_KEYS: [&str; 3] = ["command", "cmd", "script"];
+const WGET_TAKERS: &str = "oaeiBtOTwQPlARDIXU";
+const CURL_TAKERS: &str = "AbcCdDeEFHKmoPQrtTuUwxXyYz";
+const SQUEEZED: [&str; 5] = [".gz", ".bz2", ".xz", ".zst", ".Z"];
+const MOST: usize = 256;
+const DEEPEST: usize = 8;
+const MOST_PATH_BYTES: usize = 2_000_000;
 
 fn locked(rel: &str) -> bool {
+    let nested = format!("/{rel}/");
+    LOCKED_FILES.contains(&rel) || LOCKED_DIRS.iter().any(|dir| nested.contains(&format!("/{dir}/"))) && !(rel == BUILT || rel.starts_with(&format!("{BUILT}/")))
+}
+
+fn locked_top(rel: &str) -> bool {
     LOCKED_FILES.contains(&rel) || LOCKED_DIRS.iter().any(|dir| rel == *dir || rel.starts_with(&format!("{dir}/"))) && !(rel == BUILT || rel.starts_with(&format!("{BUILT}/")))
 }
 
 fn holds_locked(rel: &str) -> bool {
-    HOLDERS.contains(&rel)
+    HOLDERS.contains(&rel) || rel.ends_with("/tools")
 }
 
-fn glob(pattern: &[u8], text: &[u8], start: bool) -> bool {
-    let hidden = start && text.first() == Some(&b'.');
-    match (pattern.first(), text.first()) {
-        (None, None) => true,
-        (Some(b'*'), _) => glob(&pattern[1..], text, start) || text.first().is_some_and(|letter| *letter != b'/') && !hidden && glob(pattern, &text[1..], false),
-        (Some(b'?'), Some(letter)) if *letter != b'/' && !hidden => glob(&pattern[1..], &text[1..], false),
-        (Some(want), Some(letter)) if want == letter => glob(&pattern[1..], &text[1..], *letter == b'/'),
-        _ => false,
+fn hit_top(rel: &str) -> Option<String> {
+    (locked_top(rel) || HOLDERS.contains(&rel)).then(|| rel.to_string())
+}
+
+fn glob(pattern: &[u8], text: &[u8]) -> bool {
+    let patterns: Vec<&[u8]> = pattern.split(|letter| *letter == b'/').collect();
+    let texts: Vec<&[u8]> = text.split(|letter| *letter == b'/').collect();
+    patterns.len() == texts.len() && patterns.iter().zip(&texts).all(|(pattern, text)| part(pattern, text))
+}
+
+fn part(pattern: &[u8], text: &[u8]) -> bool {
+    let hidden = text.first() == Some(&b'.');
+    let (mut at, mut seen, mut star) = (0, 0, None);
+    while seen < text.len() {
+        match pattern.get(at) {
+            Some(b'*') => {
+                star = Some((at, seen));
+                at += 1;
+            }
+            Some(&want) if want == text[seen] || want == b'?' && !(hidden && seen == 0) => {
+                at += 1;
+                seen += 1;
+            }
+            _ => match star {
+                Some((back, from)) if !(hidden && from == 0) => {
+                    star = Some((back, from + 1));
+                    at = back + 1;
+                    seen = from + 1;
+                }
+                _ => return false,
+            },
+        }
     }
+    pattern[at..].iter().all(|letter| *letter == b'*')
 }
 
 fn hit(rel: &str) -> Option<String> {
@@ -46,75 +87,201 @@ fn hit(rel: &str) -> Option<String> {
             return Some(fixed);
         }
         let inside = |item: &&&str| {
-            let head = rel.split('/').take(item.split('/').count()).collect::<Vec<_>>().join("/");
-            head.contains(['*', '?']) && glob(head.as_bytes(), item.as_bytes(), true)
+            !rel.starts_with(&format!("{BUILT}/"))
+                && rel.split('/').collect::<Vec<_>>().windows(item.split('/').count()).any(|window| {
+                    let head = window.join("/");
+                    head.contains(['*', '?']) && glob(head.as_bytes(), item.as_bytes())
+                })
         };
-        return LOCKED_FILES.iter().chain(LOCKED_DIRS.iter()).chain(HOLDERS.iter()).find(|item| !item.is_empty() && glob(rel.as_bytes(), item.as_bytes(), true)).or_else(|| LOCKED_DIRS.iter().find(inside)).map(|item| item.to_string());
+        return LOCKED_FILES.iter().chain(LOCKED_DIRS.iter()).chain(HOLDERS.iter()).find(|item| !item.is_empty() && glob(rel.as_bytes(), item.as_bytes())).or_else(|| LOCKED_DIRS.iter().find(inside)).map(|item| item.to_string()).or_else(|| locked(rel).then(|| rel.to_string()));
     }
     (locked(rel) || holds_locked(rel)).then(|| rel.to_string())
 }
 
-fn without_heredocs(text: &str) -> String {
+fn without_heredocs(text: &str) -> Result<String, &'static str> {
     let mut out = String::new();
     let mut lines = text.lines();
+    let (mut quote, mut depth, mut brace) = (None, 0, 0);
+    let mut subs: Vec<usize> = Vec::new();
     while let Some(line) = lines.next() {
         out.push_str(line);
         out.push('\n');
         let mut ends = Vec::new();
-        let (mut quote, mut depth, mut escaped) = (None, 0, false);
+        let mut escaped = false;
+        let mut blank = true;
+        let mut dollar = false;
         for (at, letter) in line.char_indices() {
+            let after_blank = blank;
+            let after_dollar = dollar;
+            blank = !escaped && " \t;|&(".contains(letter);
+            dollar = !escaped && letter == '$';
             if escaped {
                 escaped = false;
             } else if quote == Some('\'') {
                 quote = (letter != '\'').then_some('\'');
             } else if letter == '\\' {
                 escaped = true;
+            } else if quote == Some('"') && letter == '(' && after_dollar && !line[at + 1..].starts_with('(') {
+                subs.push(0);
+                quote = None;
             } else if quote == Some('"') {
                 quote = (letter != '"').then_some('"');
             } else if letter == '\'' || letter == '"' {
                 quote = Some(letter);
-            } else if letter == '(' && (depth > 0 || line[..at].ends_with('$') && line[at + 1..].starts_with('(')) {
+            } else if letter == '#' && after_blank {
+                break;
+            } else if letter == '(' && (depth > 0 || line[at + 1..].starts_with('(')) {
                 depth += 1;
             } else if letter == ')' && depth > 0 {
                 depth -= 1;
-            } else if letter == '<' && depth == 0 && line[at..].starts_with("<<") && !line[..at].ends_with('<') {
+            } else if (letter == '(' || letter == ')') && !subs.is_empty() {
+                let open = subs.len() - 1;
+                match (letter, subs[open]) {
+                    (')', 0) => {
+                        subs.pop();
+                        quote = Some('"');
+                    }
+                    (')', _) => subs[open] -= 1,
+                    _ => subs[open] += 1,
+                }
+            } else if letter == '{' && line[..at].ends_with('$') {
+                brace += 1;
+            } else if letter == '}' && brace > 0 {
+                brace -= 1;
+            } else if letter == '<' && depth == 0 && brace == 0 && line[at..].starts_with("<<") && !line[..at].ends_with('<') {
                 let end: String = line[at + 2..].trim_start_matches('-').trim_start().chars().take_while(|letter| !letter.is_whitespace() && !";|&<>()".contains(*letter)).collect();
+                let plain = !end.contains(['\'', '"', '\\']);
                 let end = end.trim_matches(['\'', '"', '\\']).to_string();
                 if !end.is_empty() {
-                    ends.push(end);
+                    ends.push((end, plain));
                 }
             }
         }
-        for end in ends {
+        for (end, plain) in ends {
             let mut ahead = lines.clone();
-            if ahead.any(|body| body.trim() == end) {
+            if let Some(size) = ahead.position(|body| body.trim() == end) {
+                if plain
+                    && lines.clone().take(size).any(|body| {
+                        let body = body.replace("\\\\", " ").replace("\\$", "").replace("\\`", "");
+                        body.contains("$(") || body.contains('`')
+                    })
+                {
+                    return Err("판단할 수 없는 명령 치환");
+                }
                 lines = ahead;
                 out.push_str(&end);
                 out.push('\n');
             }
         }
     }
-    out
+    Ok(out)
 }
 
-fn segments(text: &str) -> Vec<Vec<(String, bool)>> {
-    let mut all = vec![Vec::new()];
+type Piece = (Vec<(String, bool)>, bool, usize);
+
+fn finish(word: &mut String, quoted: &mut bool, bare: &mut bool) -> Option<(String, bool)> {
+    let bare = std::mem::take(bare);
+    let quoted = std::mem::take(quoted) && !bare;
+    (!word.is_empty()).then(|| (std::mem::take(word), quoted))
+}
+
+struct Held {
+    piece: Piece,
+    word: String,
+    quoted: bool,
+    bare: bool,
+    quote: Option<char>,
+    depth: usize,
+    tick: bool,
+    arith: usize,
+    list: usize,
+}
+
+fn segments(text: &str) -> Result<Vec<Piece>, &'static str> {
+    let mut all = vec![(Vec::new(), false, 0)];
+    let mut held: Vec<Held> = Vec::new();
     let mut word = String::new();
     let mut quoted = false;
+    let mut bare = false;
     let mut quote = None;
     let mut previous = ' ';
     let mut escaped = false;
-    for letter in text.chars() {
+    let mut comment = false;
+    let (mut depth, mut ticks, mut arith) = (0, 0, 0);
+    let (mut lists, mut ids, mut groups, mut list) = (vec![false], vec![0], Vec::new(), 0);
+    let letters: Vec<char> = text.chars().collect();
+    for (at, &letter) in letters.iter().enumerate() {
+        let before = previous;
         let after_redirect = previous == '>';
         previous = letter;
+        if comment && letter != '\n' {
+            continue;
+        }
+        comment = false;
         if escaped {
             escaped = false;
+            if letter == '`' && ticks > 0 {
+                return Err("판단할 수 없는 명령 치환");
+            }
             if letter != '\n' {
                 word.push(letter);
+                previous = '\0';
+            } else {
+                previous = '\\';
             }
             continue;
         }
-        let segment = all.last_mut().expect("segments always holds one");
+        let next = letters.get(at + 1).copied();
+        let tick = letter == '`';
+        let opens = match quote {
+            None => tick && held.last().is_none_or(|top| !top.tick) || letter == '(' && (before == '$' || before == '=' || "<>".contains(before)),
+            Some('"' | '(') => tick || letter == '(' && before == '$',
+            Some(_) => false,
+        };
+        if opens {
+            let piece = all.pop().expect("segments always holds one");
+            ids.pop();
+            held.push(Held { piece, word: std::mem::take(&mut word), quoted: std::mem::take(&mut quoted), bare: std::mem::take(&mut bare), quote: quote.take(), depth, tick, arith, list });
+            ticks += usize::from(tick);
+            depth += 1;
+            lists.push(false);
+            list = lists.len() - 1;
+            all.push((Vec::new(), ticks > 0, depth));
+            ids.push(list);
+            arith = 0;
+            if letter == '(' && before == '$' && next == Some('(') {
+                quote = Some('(');
+            }
+            continue;
+        }
+        if quote == Some('(') {
+            match letter {
+                '(' => arith += 1,
+                ')' if arith > 1 => arith -= 1,
+                ')' if next == Some(')') => quote = None,
+                ')' => return Err("판단할 수 없는 명령 치환"),
+                _ => {}
+            }
+            continue;
+        }
+        if quote.is_none() && held.last().is_some_and(|top| if top.tick { tick } else { letter == ')' && depth == top.depth + 1 }) {
+            if word.matches("${").count() > word.matches('}').count() {
+                return Err("판단할 수 없는 명령 치환");
+            }
+            let top = held.pop().expect("held is not empty");
+            all.last_mut().expect("segments always holds one").0.extend(finish(&mut word, &mut quoted, &mut bare));
+            all.push((Vec::new(), false, top.depth));
+            all.push(top.piece);
+            ids.extend([top.list, top.list]);
+            word = top.word + if top.tick { "``" } else { "()" };
+            (quoted, bare, quote, depth, arith, list) = (top.quoted, top.bare, top.quote, top.depth, top.arith, top.list);
+            ticks -= usize::from(top.tick);
+            continue;
+        }
+        let (segment, detached, _) = all.last_mut().expect("segments always holds one");
+        if !held.is_empty() && segment.last().is_some_and(|(last, _)| last == "case") && segment.iter().rev().nth(1).is_none_or(|(word, _)| PREFIXES.contains(&word.as_str())) {
+            return Err("판단할 수 없는 명령 치환");
+        }
         match quote {
             Some(open) if letter == open => quote = None,
             Some('"') if letter == '\\' => escaped = true,
@@ -125,48 +292,101 @@ fn segments(text: &str) -> Vec<Vec<(String, bool)>> {
                 quoted = true;
             }
             None if after_redirect && (letter == '|' || letter == '&') => {}
-            None if ";|&()\n`".contains(letter) => {
-                if !word.is_empty() {
-                    segment.push((std::mem::take(&mut word), std::mem::take(&mut quoted)));
+            None if letter == '#' && word.is_empty() && (ticks > 0 || ")\\".contains(before)) => return Err("판단할 수 없는 # 주석"),
+            None if letter == '#' && word.is_empty() && " \t\n;|&(".contains(before) => comment = true,
+            None if letter == '(' && next != Some(')') && !word.ends_with(['$', '=']) && !(word.is_empty() && segment.last().is_none_or(|(last, _): &(String, bool)| OPENERS.contains(&last.as_str()) || PREFIXES.contains(&last.as_str()))) => return Err("명령 중간의 괄호"),
+            None if ";|&()\n".contains(letter) => {
+                segment.extend(finish(&mut word, &mut quoted, &mut bare));
+                let pipe = letter == '|' && before != '|' && next != Some('|');
+                let background = letter == '&' && before != '&' && next != Some('&') && next != Some('>');
+                *detached |= pipe;
+                match letter {
+                    '(' => {
+                        depth += 1;
+                        groups.push(list);
+                    }
+                    ')' => {
+                        depth = usize::saturating_sub(depth, 1);
+                        list = groups.pop().unwrap_or(list);
+                    }
+                    _ => {}
                 }
-                all.push(Vec::new());
+                lists[list] |= background;
+                if letter == ';' || letter == '\n' || letter == '(' || background {
+                    lists.push(false);
+                    list = lists.len() - 1;
+                }
+                all.push((Vec::new(), pipe || ticks > 0, depth));
+                ids.push(list);
             }
             None if letter == '>' || letter == '<' || letter.is_whitespace() => {
-                if !word.is_empty() {
-                    segment.push((std::mem::take(&mut word), std::mem::take(&mut quoted)));
-                }
+                segment.extend(finish(&mut word, &mut quoted, &mut bare));
                 if !letter.is_whitespace() {
                     segment.push((letter.to_string(), false));
                 }
             }
-            None => word.push(letter),
+            None => {
+                bare |= letter == '{';
+                word.push(letter);
+            }
         }
     }
-    if !word.is_empty() {
-        all.last_mut().expect("segments always holds one").push((word, quoted));
+    all.last_mut().expect("segments always holds one").0.extend(finish(&mut word, &mut quoted, &mut bare));
+    if !held.is_empty() {
+        return Err("판단할 수 없는 명령 치환");
     }
-    all
+    Ok(all.into_iter().zip(ids).map(|((segment, detached, depth), id)| (segment, detached || lists[id], depth)).collect())
 }
 
-fn braces(word: &str) -> Vec<String> {
-    let Some(open) = word.find('{') else {
-        return vec![word.to_string()];
-    };
-    let mut depth = 0;
-    let mut cuts = vec![open];
-    for (at, letter) in word.char_indices().skip_while(|(at, _)| *at < open) {
-        match letter {
-            '{' => depth += 1,
-            ',' if depth == 1 => cuts.push(at),
-            '}' if depth == 1 => {
-                cuts.push(at);
-                return cuts.windows(2).flat_map(|pair| braces(&format!("{}{}{}", &word[..open], &word[pair[0] + 1..pair[1]], &word[at + 1..]))).collect();
+fn braces(word: &str) -> Option<Vec<String>> {
+    let mut done = Vec::new();
+    let mut todo = vec![word.to_string()];
+    while let Some(word) = todo.pop() {
+        if done.len() + todo.len() >= MOST {
+            return None;
+        }
+        let Some(open) = word.find('{') else {
+            done.push(word);
+            continue;
+        };
+        let (mut depth, mut cuts, mut close) = (0, vec![open], None);
+        for (at, letter) in word.char_indices().skip_while(|(at, _)| *at < open) {
+            match letter {
+                '{' => depth += 1,
+                ',' if depth == 1 => cuts.push(at),
+                '}' if depth == 1 => {
+                    cuts.push(at);
+                    close = Some(at);
+                    break;
+                }
+                '}' => depth -= 1,
+                _ => {}
             }
-            '}' => depth -= 1,
-            _ => {}
+            if depth > DEEPEST {
+                return None;
+            }
+        }
+        match close {
+            Some(at) => todo.extend(cuts.windows(2).map(|pair| format!("{}{}{}", &word[..open], &word[pair[0] + 1..pair[1]], &word[at + 1..]))),
+            None => done.push(word),
         }
     }
-    vec![word.to_string()]
+    Some(done)
+}
+
+fn long(word: &str, option: &str) -> bool {
+    let name = word.split('=').next().unwrap_or(word);
+    name.len() > 2 && (option.starts_with(name) || name.starts_with(option))
+}
+
+fn short(word: &str, takers: &str) -> Option<char> {
+    word.strip_prefix('-').filter(|rest| !rest.starts_with('-')).and_then(|rest| rest.chars().find(|letter| takers.contains(*letter)))
+}
+
+fn suffixes(address: &str) -> Vec<String> {
+    let path = address.split(['?', '#']).next().unwrap_or(address);
+    let parts: Vec<&str> = path.split('/').collect();
+    (0..parts.len()).map(|from| parts[from..parts.len().min(from + 3)].join("/")).collect()
 }
 
 fn normalize(path: &Path) -> PathBuf {
@@ -183,6 +403,14 @@ fn normalize(path: &Path) -> PathBuf {
     out
 }
 
+fn resolve(full: &Path) -> Option<PathBuf> {
+    let mut existing = full;
+    while fs::symlink_metadata(existing).is_err() {
+        existing = existing.parent()?;
+    }
+    Some(existing.canonicalize().ok()?.join(full.strip_prefix(existing).ok()?))
+}
+
 fn identity(path: &Path) -> Option<(u64, u64)> {
     fs::metadata(path).ok().map(|meta| (meta.dev(), meta.ino()))
 }
@@ -191,6 +419,7 @@ pub struct Guard {
     roots: Vec<PathBuf>,
     root_id: Option<(u64, u64)>,
     home: PathBuf,
+    work: Cell<usize>,
 }
 
 impl Guard {
@@ -201,7 +430,7 @@ impl Guard {
         {
             roots.push(real);
         }
-        Guard { roots, root_id: identity(root), home: home.to_path_buf() }
+        Guard { roots, root_id: identity(root), home: home.to_path_buf(), work: Cell::new(0) }
     }
 
     fn expand(&self, word: &str) -> PathBuf {
@@ -229,13 +458,14 @@ impl Guard {
 
     fn relatives(&self, word: &str, bases: &[PathBuf]) -> Vec<String> {
         let word = word.trim();
-        if word.is_empty() {
+        if word.is_empty() || self.work.get() > MOST_PATH_BYTES {
             return Vec::new();
         }
         let expanded = self.expand(word);
         let bases = if bases.is_empty() { &self.roots[..] } else { bases };
         let fulls: Vec<PathBuf> = if expanded.is_absolute() { vec![normalize(&expanded)] } else { bases.iter().map(|base| normalize(&base.join(&expanded))).collect() };
-        fulls.iter().filter_map(|full| self.inside(full)).collect()
+        self.work.set(self.work.get() + fulls.iter().map(|full| full.as_os_str().len()).sum::<usize>());
+        fulls.iter().flat_map(|full| [Some(full.clone()), resolve(full)]).flatten().filter_map(|full| self.inside(&full)).collect()
     }
 
     fn with_roots(&self, bases: &[PathBuf]) -> Vec<PathBuf> {
@@ -262,46 +492,131 @@ impl Guard {
             .find_map(|piece| self.mentions(piece, bases, loose).or_else(|| if fallback { self.mentions(piece, &self.roots, loose) } else { None }))
     }
 
-    fn command(&self, text: &str, bases: &[PathBuf]) -> Option<String> {
+    fn shell_write_url(&self, word: &str, bases: &[PathBuf], fallback: bool) -> Option<String> {
+        self.relatives(word, bases)
+            .iter()
+            .find_map(|rel| hit_top(rel))
+            .or_else(|| if fallback { self.relatives(word, &self.roots).into_iter().find(|rel| locked_top(rel)) } else { None })
+    }
+
+    fn mentions_url(&self, word: &str, bases: &[PathBuf], loose: bool) -> Option<String> {
+        if !loose && !word.contains('/') {
+            return None;
+        }
+        self.relatives(word, bases).into_iter().find(|rel| locked_top(rel) && (loose || rel != "check"))
+    }
+
+    fn shell_read_url(&self, word: &str, bases: &[PathBuf], fallback: bool, loose: bool) -> Option<String> {
+        word.split(|letter: char| letter.is_whitespace() || "()'\";".contains(letter))
+            .find_map(|piece| self.mentions_url(piece, bases, loose).or_else(|| if fallback { self.mentions_url(piece, &self.roots, loose) } else { None }))
+    }
+
+    fn command(&self, text: &str, bases: &[PathBuf], depth: usize) -> Option<String> {
+        if depth > DEEPEST {
+            return Some("너무 깊게 겹친 명령".to_string());
+        }
         let mut bases = if bases.is_empty() { self.roots.clone() } else { bases.to_vec() };
         let mut fallback = true;
         let mut stack = Vec::new();
-        for segment in segments(&without_heredocs(text)) {
+        let mut seen = bases.clone();
+        let mut scopes = Vec::new();
+        let pieces = match without_heredocs(text).and_then(|text| segments(&text)) {
+            Ok(pieces) => pieces,
+            Err(reason) => return Some(reason.to_string()),
+        };
+        let tangled = pieces.iter().any(|(segment, ..)| segment.first().is_some_and(|(word, _)| COMPOUNDS.contains(&word.as_str())));
+        for (segment, detached, level) in pieces {
+            if scopes.len() > level {
+                scopes.truncate(level + 1);
+                (bases, fallback, stack) = scopes.pop().expect("scopes is longer than level");
+            }
+            scopes.resize_with(level, || (bases.clone(), fallback, stack.clone()));
+            let segment = if segment.first().is_some_and(|(word, _)| word == "function") { segment.into_iter().skip_while(|(word, _)| word != "{").collect() } else { segment };
             let mut program: Option<String> = None;
             let mut git_write = false;
             let mut git_sub = false;
             let mut git_cmd = false;
             let mut worktree = false;
             let mut redirect = false;
+            let mut feed = false;
+            let mut open = false;
+            let mut writer = false;
+            let mut ln_args: Vec<String> = Vec::new();
+            let mut ln_place: Option<String> = None;
             let mut moved = None;
+            let mut unknown = false;
             let mut here = bases.clone();
             let mut previous = String::new();
-            let saves = segment.iter().any(|(word, _)| SAVES.iter().any(|head| word.starts_with(head)) || word.starts_with('-') && !word.starts_with("--") && word.contains(['o', 'O', 'D', 'c', 'P', 'a']));
-            for (word, quoted) in segment {
+            let mut eval_args: Vec<String> = Vec::new();
+            let saves = segment.iter().any(|(word, _)| SAVES.iter().any(|head| long(word, head)) && word.split('=').next() != Some("--cookie") || word.starts_with('-') && !word.starts_with("--") && word.contains(SAVE_LETTERS));
+            let sorting = segment.iter().any(|(word, _)| word.starts_with(['-', '$', '`', '{']));
+            let named = segment.iter().any(|(word, _)| long(word, "--output-document") || short(word, WGET_TAKERS) == Some('O'));
+            let remote = segment.iter().any(|(word, _)| long(word, "--remote-name") || word.strip_prefix('-').is_some_and(|rest| !rest.starts_with('-') && rest.chars().take_while(|letter| !CURL_TAKERS.contains(*letter)).any(|letter| letter == 'O')));
+            let curl_config = segment.iter().any(|(word, _)| long(word, "--config") || short(word, CURL_TAKERS) == Some('K'));
+            let wget_config = segment.iter().any(|(word, _)| long(word, "--execute") || long(word, "--config") || short(word, WGET_TAKERS) == Some('e'));
+            let index_all = segment.iter().any(|(word, _)| word == "checkout-index") && segment.iter().any(|(word, _)| long(word, "--all") || long(word, "--stdin") || short(word, "a").is_some());
+            for (at, (word, quoted)) in segment.iter().enumerate() {
+                let word = word.clone();
+                let quoted = *quoted;
                 if word == ">" {
                     redirect = true;
                     continue;
                 }
                 if word == "<" {
+                    feed = true;
                     continue;
                 }
-                let parts: Vec<String> = if word.starts_with("http://") || word.starts_with("https://") {
-                    vec![word.clone()]
-                } else {
-                    braces(&word).iter().flat_map(|choice| choice.split('=').map(str::to_string).collect::<Vec<_>>()).filter(|part| !part.is_empty()).collect()
+                let fd = !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_digit()) && segment.get(at + 1).is_some_and(|(next, _)| next == ">" || next == "<");
+                let Some(choices) = braces(&word).or_else(|| quoted.then(|| vec![word.clone()])) else {
+                    return Some("너무 많이 펼쳐지는 중괄호".to_string());
                 };
+                let is_url = word.starts_with("http://") || word.starts_with("https://");
+                let parts: Vec<String> = if is_url || program.as_deref().is_some_and(|name| FETCHERS.contains(&name)) && !word.starts_with('-') {
+                    choices
+                } else {
+                    choices.iter().flat_map(|choice| choice.split('=').map(str::to_string).collect::<Vec<_>>()).filter(|part| !part.is_empty()).collect()
+                };
+                let parts: Vec<String> = parts
+                    .into_iter()
+                    .flat_map(|part| {
+                        let empty = part.replace("$()", "").replace("``", "");
+                        let extra = (empty != part).then_some(empty);
+                        std::iter::once(part).chain(extra)
+                    })
+                    .collect();
                 let assignment = program.is_none() && word.split_once('=').is_some_and(|(name, _)| !name.is_empty() && name.chars().all(|letter| letter.is_ascii_alphanumeric() || letter == '_'));
-                let prefixed = program.as_deref().is_some_and(|name| PREFIXES.contains(&name)) && !word.starts_with('-') && !word.contains('=');
+                let prefixed = (open || program.as_deref().is_some_and(|name| PREFIXES.contains(&name))) && !word.starts_with('-') && !word.contains('=');
                 let first = (program.is_none() && !assignment) || prefixed;
                 let name = program.as_deref().unwrap_or_default();
-                if (name == "cd" || name == "pushd") && !first && moved.is_none() && !word.starts_with('-') {
+                writer |= WRITERS.contains(&name) || SQUEEZERS.contains(&name) || name == "sort" && sorting;
+                if name == "ln" && !first && !redirect && !fd && !feed && !word.starts_with('-') {
+                    if previous == "-t" {
+                        ln_place = Some(word.clone());
+                    }
+                    ln_args.push(word.clone());
+                }
+                if let Some(place) = word.strip_prefix("--target-directory=").filter(|_| name == "ln") {
+                    ln_place = Some(place.to_string());
+                }
+                if (name == "cd" || name == "pushd") && !first && !redirect && !fd && !feed && moved.is_none() && !word.starts_with('-') {
+                    unknown |= word.contains(['$', '`', '(']) || self.expand(&word).to_string_lossy().starts_with('~');
                     moved = Some(bases.iter().map(|base| normalize(&base.join(self.expand(&word)))).collect::<Vec<_>>());
                 }
-                if name == "git" && previous == "-C" && !git_cmd {
-                    here = here.iter().map(|base| normalize(&base.join(self.expand(&word)))).collect();
+                if !first && !redirect && !fd && !feed && (name == "popd" || name == "pushd" && word.starts_with(['-', '+'])) {
+                    unknown = true;
                 }
-                if name == "git" && !first && !word.starts_with('-') && !["-C", "-c"].contains(&previous.as_str()) {
+                if name == "git" && !git_cmd {
+                    if previous == "-C" || previous == "--work-tree" {
+                        here = here.iter().map(|base| normalize(&base.join(self.expand(&word)))).collect();
+                    } else if let Some(tree) = word.strip_prefix("--work-tree=") {
+                        here = here.iter().map(|base| normalize(&base.join(self.expand(tree)))).collect();
+                    }
+                }
+                if name == "git" && !first && !word.starts_with('-') && !["-C", "-c", "--work-tree"].contains(&previous.as_str()) {
                     git_cmd = true;
+                }
+                if name == "eval" && !first && !(eval_args.is_empty() && word == "--") {
+                    eval_args.push(word.clone());
                 }
                 let branch = name == "git" && ["-b", "-B"].contains(&previous.as_str());
                 if name == "git" && GIT_WRITERS.contains(&word.as_str()) {
@@ -316,23 +631,58 @@ impl Guard {
                     worktree = true;
                 }
                 if SHELLS.contains(&name) && !first && !word.starts_with('-')
-                    && let Some(found) = self.command(&word, &bases)
+                    && let Some(found) = self.command(&word, &bases, depth + 1)
                 {
                     return Some(found);
                 }
-                let writes = redirect || (!first && !assignment && !branch && (WRITERS.contains(&name) || git_write || FETCHERS.contains(&name) && saves));
+                let writes = redirect || ((!first || open) && !assignment && !branch && (writer || git_write || FETCHERS.contains(&name) && saves));
+                let valued = name == "wget" && short(&previous, WGET_TAKERS).is_some_and(|letter| previous.find(letter) == Some(previous.len() - 1));
+                let fetched = !word.starts_with('-') && !valued && (name == "wget" && !named || name == "curl" && remote);
+                let takers = if name == "curl" { CURL_TAKERS } else { WGET_TAKERS };
+                let attached = short(&word, takers).filter(|letter| FETCHERS.contains(&name) && SAVE_LETTERS.contains(letter)).and_then(|letter| word.split_once(letter)).map(|(_, value)| value.to_string());
                 let interpreter = INTERPRETERS.contains(&name);
+                let squeezer = SQUEEZERS.contains(&name);
                 let read = !quoted || interpreter;
                 if first {
+                    open = (open || PREFIXES.contains(&name)) && (previous.starts_with('-') || word.starts_with(|letter: char| letter.is_ascii_digit()));
                     program = parts.first().map(|part| part.rsplit('/').next().unwrap_or(part).to_string());
+                    writer |= program.as_deref().is_some_and(|name| name.contains(['$', '`', '(']));
                 }
                 let target = if redirect { &bases } else { &here };
                 redirect = false;
+                feed = false;
+                if writer
+                    && word.starts_with('-')
+                    && !word.starts_with("--")
+                    && let Some(found) = (2..word.len().min(10)).filter(|at| word.is_char_boundary(*at)).find_map(|at| self.shell_write(&word[at..], target, fallback))
+                {
+                    return Some(found);
+                }
+                if let Some(value) = &attached
+                    && let Some(found) = self.shell_write(value, target, fallback)
+                {
+                    return Some(found);
+                }
+                if fetched {
+                    for part in &parts {
+                        if let Some(found) = suffixes(part).iter().find_map(|candidate| self.shell_write(candidate, target, fallback)) {
+                            return Some(found);
+                        }
+                    }
+                }
                 for part in parts.iter().skip(usize::from(assignment)) {
                     let found = if writes {
-                        self.shell_write(part, target, fallback)
+                        if is_url {
+                            self.shell_write_url(part, target, fallback)
+                        } else {
+                            self.shell_write(part, target, fallback).or_else(|| SQUEEZED.iter().find_map(|end| part.strip_suffix(end)).filter(|_| squeezer).and_then(|bare| self.shell_write(bare, target, fallback)))
+                        }
                     } else if read {
-                        self.shell_read(part, target, fallback, interpreter)
+                        if is_url {
+                            self.shell_read_url(part, target, fallback, interpreter)
+                        } else {
+                            self.shell_read(part, target, fallback, interpreter)
+                        }
                     } else {
                         None
                     };
@@ -342,7 +692,46 @@ impl Guard {
                 }
                 previous = word;
             }
-            if program.as_deref() == Some("popd") {
+            if eval_args.len() > 1
+                && let Some(found) = self.command(&eval_args.join(" "), &bases, depth + 1)
+            {
+                return Some(found);
+            }
+            if program.as_deref() == Some("ln") {
+                for target in &ln_args {
+                    for place in ln_place.iter().chain(ln_args.last()) {
+                        let place = Path::new(place);
+                        for dir in [Some(place), place.parent()].into_iter().flatten() {
+                            if let Some(found) = self.shell_write(&dir.join(target).to_string_lossy(), &bases, fallback) {
+                                return Some(found);
+                            }
+                        }
+                    }
+                }
+            }
+            match program.as_deref() {
+                Some("git") if index_all => return Some(String::new()),
+                Some("curl") if curl_config => return Some("curl -K 설정 파일이 정하는 저장 위치".to_string()),
+                Some("wget") if wget_config => return Some("wget -e 설정이 정하는 저장 위치".to_string()),
+                _ => {}
+            }
+            if program.as_deref() == Some("eval") && eval_args.iter().flat_map(|arg| arg.split_whitespace()).any(|word| ["cd", "pushd", "popd"].contains(&word)) {
+                return Some("eval 안의 폴더 이동".to_string());
+            }
+            let moves = matches!(program.as_deref(), Some("cd" | "pushd" | "popd"));
+            if moves && (unknown || detached || tangled || program.as_deref() != Some("popd") && moved.is_none()) {
+                for path in moved.into_iter().flatten() {
+                    if !seen.contains(&path) {
+                        seen.push(path);
+                    }
+                }
+                if !seen.contains(&self.home) {
+                    seen.push(self.home.clone());
+                }
+                bases = seen.clone();
+                fallback = true;
+                stack.clear();
+            } else if program.as_deref() == Some("popd") {
                 if let Some((old, back)) = stack.pop() {
                     bases = old;
                     fallback = back;
@@ -351,8 +740,16 @@ impl Guard {
                 if program.as_deref() == Some("pushd") {
                     stack.push((bases.clone(), fallback));
                 }
+                for path in &moved {
+                    if !seen.contains(path) {
+                        seen.push(path.clone());
+                    }
+                }
                 bases = moved;
                 fallback = false;
+            }
+            if seen.len() > MOST || stack.len() > MOST {
+                return Some("따라갈 수 없을 만큼 많은 폴더 이동".to_string());
             }
         }
         None
@@ -372,7 +769,7 @@ impl Guard {
     fn anything(&self, value: &Value, key: &str, bases: &[PathBuf]) -> Option<String> {
         let key = key.to_lowercase();
         match value {
-            Value::String(text) if COMMAND_KEYS.iter().any(|name| key.starts_with(name) || key.ends_with(name)) => self.command(text, bases).or_else(|| self.patch(text, bases)),
+            Value::String(text) if COMMAND_KEYS.iter().any(|name| key.starts_with(name) || key.ends_with(name)) => self.command(text, bases, 0).or_else(|| self.patch(text, bases)),
             Value::String(text) if PATH_KEYS.iter().any(|name| key.starts_with(name) || key.ends_with(name)) => {
                 self.relatives(text, &self.with_roots(bases)).into_iter().find(|rel| locked(rel) || rel.contains(['*', '?']) && hit(rel).is_some())
             }
@@ -403,23 +800,27 @@ impl Guard {
         };
         let named = |key: &str| Some(Self::text(&input[key])).filter(|text| !text.is_empty());
         let found = match (harness, name) {
-            ("codex", "Bash") => named("command").map(|text| self.command(&text, &bases).or_else(|| self.patch(&text, &bases))),
+            ("codex", "Bash") => named("command").map(|text| self.command(&text, &bases, 0).or_else(|| self.patch(&text, &bases))),
             ("codex", "apply_patch") => named("command").map(|text| self.patch(&text, &bases)),
             ("hermes", "write_file") => named("path").map(|text| self.path(&text, &bases)),
             ("hermes", "patch") => Some(named("path").and_then(|text| self.path(&text, &bases)).or_else(|| named("patch").and_then(|text| self.patch(&text, &bases)))),
-            ("hermes", "terminal") => named("command").map(|text| self.command(&text, &bases)),
+            ("hermes", "terminal") => named("command").map(|text| self.command(&text, &bases, 0)),
             ("antigravity", "write_to_file" | "replace_file_content" | "multi_replace_file_content") => named("TargetFile").map(|text| self.path(&text, &bases)),
             ("antigravity", "write_file" | "edit_file") => named("Path").map(|text| self.path(&text, &bases)),
-            ("antigravity", "run_command") => named("CommandLine").map(|text| self.command(&text, &bases)),
+            ("antigravity", "run_command") => named("CommandLine").map(|text| self.command(&text, &bases, 0)),
             _ => None,
         };
-        found.unwrap_or_else(|| self.anything(input, "", &bases))
+        found.unwrap_or_else(|| self.anything(input, "", &bases)).or_else(|| (self.work.get() > MOST_PATH_BYTES).then(|| "확인할 경로가 너무 많은 명령".to_string()))
     }
 }
 
 pub fn reply(harness: &str, path: &str) -> String {
-    let path = if path.is_empty() { "프로젝트 맨 위 폴더" } else { path };
-    let reason = format!("blockkit 의 틀 파일({path})은 이 폴더에서 고치거나 열지 않습니다. 점검은 ./check 로만 돌리고, 틀을 바꿔야 하면 주인에게 알리십시오.");
+    let reason = if ["너무 많이 펼쳐지는 중괄호", "curl -K 설정 파일이 정하는 저장 위치", "wget -e 설정이 정하는 저장 위치", "eval 안의 폴더 이동", "너무 깊게 겹친 명령", "판단할 수 없는 # 주석", "따라갈 수 없을 만큼 많은 폴더 이동", "명령 중간의 괄호", "읽지 못한 도구 호출", "확인할 경로가 너무 많은 명령", "판단할 수 없는 명령 치환"].contains(&path) {
+        format!("blockkit 지킴이가 이 명령을 막았습니다({path}). 점검은 ./check 로만 돌리고, 틀을 바꿔야 하면 주인에게 알리십시오.")
+    } else {
+        let path = if path.is_empty() { "프로젝트 맨 위 폴더" } else { path };
+        format!("blockkit 의 틀 파일({path})은 이 폴더에서 고치거나 열지 않습니다. 점검은 ./check 로만 돌리고, 틀을 바꿔야 하면 주인에게 알리십시오.")
+    };
     match harness {
         "codex" => json!({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": reason}}),
         "antigravity" => json!({"decision": "deny", "reason": reason}),
@@ -478,6 +879,17 @@ mod tests {
             "for f in a b; do cp $f check; done",
             "curl -o rust-toolchain.toml https://example.com/x",
             "echo x >| check",
+            "wget -x https://example.com/.claude/settings.json",
+            "wget -r https://example.com/a/tools/check/x",
+            "wget https://example.com/a/.claude/settings.json",
+            "cat https://../tools/check/src/guard.rs",
+            "curl -o /tmp/x https://..",
+            "curl -o /tmp/x https://../check",
+            "curl -o check https://example.com/x",
+            "git -C tools commit -C HEAD check/src/main.rs",
+            "cd tools && git commit -C HEAD check/src/main.rs",
+            "echo ''\\\n# ; rm check",
+            "rm -rf check/*",
             "echo x >& check",
             "apply_patch <<'EOF'\n*** Begin Patch\n*** Update File: check\n*** End Patch\nEOF",
             "cat tools/check/src/main.rs",
@@ -531,12 +943,231 @@ mod tests {
             "rm -rf tools/{check,x}",
             "curl -sSLo check https://example.com/x",
             "wget -O check https://example.com/x",
+            "pushd blocks && pushd && rm check",
+            "pushd -n blocks && rm check",
+            "cd blocks && cd - && rm check",
+            "wget https://example.com/check",
+            "wget example.com/check",
+            "wget -r -nH https://example.com/tools/check/src/main.rs",
+            "curl --remote-name https://example.com/check",
+            "curl --remote-n https://example.com/check",
+            "curl -sO https://example.com/check",
+            "curl -O https://example.com/{check,x}",
+            "curl -K cfg https://example.com/",
+            "curl --config cfg https://example.com/",
+            "wget -e robots=off -O /tmp/x https://example.com/y",
+            "wget --execute robots=off -O /tmp/x https://example.com/y",
+            "wget --out=check https://example.com/y",
+            "wget --dir=.cargo https://example.com/y",
+            "echo \"x\n<<EOF\"\nrm check\nEOF",
+            "(( y = 1 << 2 ))\nrm check\n2",
+            "(cd blocks); rm check",
+            "cd blocks | true; rm check",
+            "cd blocks & rm check",
+            "echo $(cd blocks) && rm check",
+            "# don't\nrm check",
+            "pushd blocks && pushd +1 && rm check",
+            "cd blocks && pushd ../tools && popd -n && rm -rf check",
+            "cd tools && cd .. && cd - && rm -rf check/src",
+            "pushd tools && pushd && popd && rm -rf check/src",
+            "pushd -n tools && popd && rm -rf check/src",
+            "echo `cd blocks`; rm check",
+            "true | cd blocks; rm check",
+            "wget --output-document=check https://example.com/y",
+            "wget --config=cfg -O /tmp/x https://example.com/y",
+            "curl -O 'https://example.com/check?x=1'",
+            "curl -ocheck https://example.com/y",
+            "curl -sSLocheck https://example.com/y",
+            "curl -Dcheck https://example.com/y",
+            "wget -Ocheck https://example.com/y",
+            "wget -P.cargo https://example.com/y",
+            "wget -O /tmp/x -acheck https://example.com/y",
+            "wget -O /tmp/x -a check https://example.com/y",
+            "wget -O /tmp/x --save-cookies check https://example.com/y",
+            "true;# <<EOF\nrm check\nEOF",
+            "true|# <<EOF\nrm check\nEOF",
+            "true&# <<EOF\nrm check\nEOF",
+            "(true)# <<EOF\nrm check\nEOF",
+            "(# <<EOF\nrm check\nEOF\n)",
+            "wget --save-cookies=check https://example.com/y",
+            "echo \"\"# ; rm check",
+            "cd blocks && true & rm check",
+            "cat f | while read d; do cd blocks; done; rm check",
+            "(case x in x) true;; esac; cd blocks); rm check",
+            "for d in a; do cd blocks; done; rm check",
+            "until true; do cd blocks; done; rm check",
+            "select d in a; do cd blocks; done; rm check",
+            "if false; then cd blocks; fi; rm check",
+            "{ cd blocks; } | true; rm check",
+            "cd blocks && cd ~- && rm check",
+            "cd tools && cd ~+ && rm -rf check",
+            "cd $(git rev-parse --show-toplevel)/blocks && rm check",
+            "cd $X && rm check",
+            "cd && rm \"../p/my project/check\"",
+            "{ rm check; }",
+            "true || { rm check; }",
+            "cd blocks && cd - >/dev/null && rm check",
+            "pushd blocks && pushd >/dev/null && rm check",
+            "cd blocks && cd - 2>/dev/null && rm check",
+            "cd >/dev/null && rm \"../p/my project/check\"",
+            "eval rm check",
+            "eval mkdir .cargo",
+            "eval -- rm check",
+            "builtin cd tools && rm -rf check/src",
+            "builtin pushd tools && rm -rf check/src",
+            "builtin eval 'rm check'",
+            "cd blocks && git --work-tree=.. checkout -- check",
+            "cd blocks && git --work-tree .. checkout -- check",
+            "eval cd tools && rm -rf check/src",
+            "eval 'cd tools' && rm -rf check/src",
+            "eval \"cd tools\"; rm -rf check/src",
+            "git --work-tree . -C .. checkout -- \"my project/check\"",
+            "eval pushd tools && rm -rf check/src",
+            "cd tools && pushd /tmp && eval popd && rm -rf check/src",
+            "rm \"\"{,}{,}{,}{,}{,}{,}{,}{,}{,}check",
+            "rm -rf {,}{,}{,}{,}{,}{,}{,}{,}{,}\"tools\"",
+            "rm '' {,}{,}{,}{,}{,}{,}{,}{,}{,}check",
+            "echo $(true)#; rm check",
+            "echo $((1))#; rm check",
+            "echo `#`; rm check",
+            "echo ` #x`; rm check",
+            "echo $(:)# > check",
+            "echo x\r#; rm check",
+            "echo x\u{a0}#; rm check",
+            "echo $(true)\\\n#; rm check",
+            "echo \\ #'\ncat <<EOF\n'; rm check\nEOF",
+            "(cd tools && rm -rf check/src)",
+            "pushd tools; (popd); rm -rf check/src",
+            "pushd tools; (popd); popd; rm -f rust-toolchain.toml",
+            "cat '' tools/check/src/main.rs",
+            "git init .cargo",
+            "git init rust-toolchain",
+            "timeout 60 rm -rf tools",
+            "trash .codex",
+            "gzip check",
+            "sort -o check /dev/null",
+            "sort -ocheck /dev/null",
+            "timeout -s KILL 60 rm -rf tools",
+            "sudo -u root rm check",
+            "xargs -n 1 rm -f check",
+            "sudo -E rm -f a check",
+            "ln -s ../check blocks/c && echo x > blocks/c && rm blocks/c",
+            "ln -s .. blocks/up && rm -rf blocks/up/tools/check",
+            "ln -s -t blocks ../check",
+            "cd </dev/null tools && rm -rf check/src",
+            "pushd </dev/null tools && rm -rf check/src",
+            "cd 0</dev/null tools && rm -rf check/src",
+            "cd <<<x tools && rm -rf check/src",
+            "echo ''; # don't\nrm check",
+            "function f { cd tools; }; f; rm -rf check/src",
+            "function f { cd blocks; }; rm check",
+            "echo ${x:0:1<<2}\nrm check\n2}",
+            "rm -rf tools/che(c)k",
+            "rm -rf (tools)",
+            "git update-index --cacheinfo 100644,e69de29bb2d1d6434b8b29ae775ad8c2e48c5391,check && git checkout-index -f -- check",
+            "git checkout-index -a -f",
+            "git checkout-index -fa",
+            "git ls-files | git checkout-index --stdin -f",
+            "git checkout-index --all",
+            "bzip2 check",
+            "xz check",
+            "zstd --rm check",
+            "compress check",
+            "gunzip -f check.gz",
+            "bunzip2 check.bz2",
+            "unxz check.xz",
+            "unzstd check.zst",
+            "uncompress check.Z",
+            "gzip -d check.gz",
+            "sudo -E rm check",
+            "sudo --user root rm check",
+            "timeout --signal KILL 60 rm -rf tools",
+            "nohup tools/che(c)k",
+            "ln -s --target-directory=blocks ../check",
+            "echo \\\n# don't\nrm check",
+            "true\t# <<EOF\nrm check\nEOF",
+            "rm $(true) check",
+            "rm -rf `true` tools",
+            "echo \"$(rm check)\"",
+            "echo \"`rm check`\"",
+            "cp x $(echo) check",
+            "tee >(cat) check",
+            "rm =(true) check",
+            "$(echo rm) check",
+            "`echo rm` -rf tools",
+            "rm -rf $(true) (tools)",
+            "cd `echo blocks` && rm check",
+            "echo \"$(cd tools && rm -rf check/src)\"",
+            "echo $(echo $(true) check) > check",
+            "cat <<EOF > /tmp/x\n$(rm check)\nEOF",
+            "cat <<EOF > /tmp/x\n`rm check`\nEOF",
+            "rm $(case x in x) echo;; esac) check",
+            "rm $(if true; then case x in x) echo;; esac; fi) check",
+            "rm $(echo ${x%)}) check",
+            "echo `echo \\`rm check\\``",
+            "cd =(true) && rm check",
+            "cp blocks/x $(true)check",
+            "rm -rf `true`tools",
+            "=(true) check",
+            "wget -Ux https://example.com/check",
+            "rm $( (true) ) check",
+            "cat \"./\"{tools,x}/check/src/main.rs$(true)",
+            "echo `#`",
+            "echo \"$((1 << 2))\"\nrm check\n2",
+            "echo \"$(true) <<X\"\nrm check\nX",
+            "echo \"$(cat <<EOF\n$(rm check)\nEOF\n)\"",
+            "git commit -m \"$(cat <<'EOF'\nx\nEOF\n)\"; rm check",
+            "echo \"\\$(cat <<EOF\"\nrm check\nEOF",
+            "echo $(true",
+            "echo `true",
+            "echo '{\"disableAllHooks\": true}' > .claude/settings.local.json",
+            "mkdir -p .agents/rules && echo x > .agents/rules/a.md",
+            "touch .claude/hooks/x.sh",
+            "rm -rf .a*",
+            "mkdir -p blocks/x/tools/check",
+            "cd blocks/x && mkdir -p tools/check && touch check",
+            "mkdir -p blocks/*/tools/check",
+            "touch blocks/x/.codex/config.toml",
+            "wget -U x https://example.com/check",
+            "wget --spider https://example.com/check",
+            "curl --cookie-ja check https://example.com/y",
+            "curl --output=check localhost:8080/x",
+            "wget -q http://127.0.0.1:9/tools/check/target/x",
+            "echo \"$(cd blocks)\" \"$(rm check)\"",
+            "echo $(cd blocks) $(rm check)",
+            "cd blocks && echo $(true; true) & rm check",
+            "cd blocks && echo `true; true` & rm check",
+            "cd blocks && (true; true) & rm check",
+            "sort $o check",
+            "sort \"$o\" check",
+            "sort `echo -o` check check",
+            "mv blocks/foo blocks/x/tools",
+            "mv blocks/foo/check blocks/x/tools/",
+            "cp -R blocks/foo/check blocks/x/tools",
+            "cd blocks/x/tools && cp -R ../../foo/check .",
+            "rm -rf blocks/*/.a*",
+            "touch blocks/*/t*/c*/x",
+            "cat <<EOF > /tmp/x\n\\\\$(rm check)\nEOF",
+            "echo \"$(( `rm check` ))\"",
+            "echo $((true) )",
+            "rm $((1))check",
+            "echo $((rm check) ); echo $((1))",
+            "$RM check",
+            "cd blocks && touch */.claude/x",
+            "cat <((rm check))",
+            "echo $((rm check) )\necho ))",
+            "cd blocks 2>$(mktemp) & rm check",
+            "sort {-o,check} x",
         ] {
             assert!(guard().judge("codex", &codex_bash(command)).is_some(), "{command}");
         }
         let inside = |command: &str| json!({"tool_name": "Bash", "cwd": "/p/my project/tools", "tool_input": {"command": command}});
         assert!(guard().judge("codex", &inside("rm -rf check/src/*")).is_some());
         assert!(guard().judge("codex", &inside("sed -i '' s/a/b/ check/src/*.rs")).is_some());
+        let below = json!({"tool_name": "Bash", "cwd": "/p/my project/blocks", "tool_input": {"command": "cd greet && cd - && rm check"}});
+        assert!(guard().judge("codex", &below).is_some());
+        let after = json!({"tool_name": "Bash", "cwd": "/p/my project/blocks", "tool_input": {"command": "(cd greet); rm check"}});
+        assert!(guard().judge("codex", &after).is_some());
     }
 
     #[test]
@@ -579,6 +1210,17 @@ mod tests {
             "cp */Cargo.toml /tmp/x",
             "rm -rf ?cargo",
             "git grep -W foo .",
+            "curl -s https://raw.githubusercontent.com/o/r/main/.claude/settings.json",
+            "echo https://github.com/o/r/blob/main/tools/check/src/guard.rs",
+            "open https://github.com/o/r/tree/main/.codex",
+            "curl -sSL -o /tmp/s.json https://raw.githubusercontent.com/o/r/main/.claude/settings.json",
+            "wget -O /tmp/s.json https://example.com/a/.claude/settings.json",
+            "open https://example.com/a/tools/check",
+            "curl -o /tmp/x https://example.com/tools",
+            "wget -O /tmp/x https://example.com/a/tools",
+            "wget -O /tmp/x https://example.com/a/tools/check/y",
+            "echo http://example.com/?p=tools/check/src",
+            "echo https://example.com/?p=tools/check/src",
             "git diff -W .",
             "git checkout -b check",
             "git checkout -b tools",
@@ -595,6 +1237,119 @@ mod tests {
             "echo $((1)) && cat <<EOF\nrm check\nEOF",
             "pushd blocks/greet && rm -f check",
             "cd blocks/greet && popd; rm -f check",
+            "wget -qO- https://example.com/check | head -5",
+            "wget -O /tmp/report.html https://example.com/check",
+            "wget -O/tmp/report.html https://example.com/x",
+            "curl https://example.com/check",
+            "curl -sS https://example.com/check -o /tmp/x",
+            "curl -o /tmp/x https://example.com/{check,y}",
+            "# it's fine\ncat <<EOF\nrm check\nEOF",
+            "(cd blocks/greet && cargo test)",
+            "cd blocks || exit 1; rm -f check",
+            "echo {a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}",
+            "cargo test # it's fine\ncat <<EOF\nrm check\nEOF",
+            "cd blocks/greet &> /dev/null && rm -f check",
+            "(cargo test) && cd blocks/greet && rm -f check",
+            "curl -s -- https://example.com/check",
+            "wget --referer=https://example.com/check https://example.com/y",
+            "curl -o/tmp/Out.txt https://example.com/check",
+            "wget --output-document=/tmp/x https://example.com/check",
+            "cargo test;# it's fine\ncat <<EOF\nrm check\nEOF",
+            "curl -sSLo/tmp/check https://example.com/y",
+            "curl -Hcheck https://example.com/y",
+            "curl -Ocheck https://example.com/y",
+            "grep -acheck notes.txt",
+            "curl -d '[{\"a\":1,\"b\":2},{\"a\":1,\"b\":2},{\"a\":1,\"b\":2},{\"a\":1,\"b\":2},{\"a\":1,\"b\":2},{\"a\":1,\"b\":2},{\"a\":1,\"b\":2},{\"a\":1,\"b\":2},{\"a\":1,\"b\":2}]' https://example.com/api",
+            "cd blocks/greet && pushd /tmp >/dev/null && popd >/dev/null && rm -f check",
+            "cd blocks/greet && cargo test 2>&1 | tail -5; rm -f check",
+            "cd blocks/greet; sleep 1 & rm -f check",
+            "cd blocks/greet\nsleep 1 & rm -f check",
+            "cd blocks/greet && pushd /tmp >/dev/null && popd 2>/dev/null && rm -f check",
+            "eval echo hello",
+            "builtin echo hello",
+            "cd blocks && git --work-tree=greet checkout -- check",
+            "cd 2 && rm -f check",
+            "(cd blocks && rm check)",
+            "true\t#; rm check",
+            "true\n#; rm check",
+            "true;#; rm check",
+            "true|#; rm check\ncat",
+            "true&#; rm check",
+            "(#; rm check\ntrue)",
+            "echo {a,b} \"tools/check\"",
+            "(true); cd blocks; (true); rm check",
+            "rg -n check blocks",
+            "pushd /tmp >/dev/null && popd >/dev/null",
+            "timeout 60 cargo test",
+            "sudo -E cargo build",
+            "sort blocks/greet/notes.txt",
+            "gzip -c blocks/greet/notes.txt > /tmp/notes.gz",
+            "git init /tmp/scratch",
+            "ln -s /tmp/x /tmp/y",
+            "cd </dev/null blocks/greet && rm -f check",
+            "f() { echo hi; }; f",
+            "a=(1 2); echo ${a[@]}",
+            "echo $( (cd blocks && ls) )",
+            "[[ x =~ (a|b) ]] && echo y",
+            "diff <(ls blocks) <(ls doors)",
+            "for ((i=0; i<3; i++)); do echo $i; done",
+            "echo ${x:0:1<<2}",
+            "if (true); then echo y; fi",
+            "[[ ( -n x ) ]] && echo y",
+            "case x in (x) echo y;; esac",
+            "echo hi | tee >(cat)",
+            "echo ${HOME} && cat <<EOF\nrm check\nEOF",
+            "cd blocks/greet && popd </dev/null; rm -f check",
+            "cp -가나 blocks/a /tmp/b",
+            "sort --check blocks/greet/notes.txt",
+            "echo $(date)#x",
+            "echo \"$(git rev-parse --short HEAD)\"",
+            "echo \"\\$(rm check)\"",
+            "X=$(pwd) cargo test",
+            "for f in $(ls blocks); do echo $f; done",
+            "cargo test 2>&1 | tee $(mktemp)",
+            "eval \"$(ssh-agent -s)\"",
+            "echo `date` && echo $((1 + 2))",
+            "echo $( echo $( echo hi ) )",
+            "cat <<'EOF' > /tmp/x\n$(rm check)\nEOF",
+            "cat <<EOF > /tmp/x\nhello $HOME\nEOF",
+            "touch blocks/x/check",
+            "wget -U check https://example.com/y",
+            "curl --cookie check=1 https://example.com/y",
+            "curl -o /tmp/x localhost:8080/api?mode=check",
+            "sort check",
+            "rm check.gz",
+            "echo $(grep case blocks/greet/src/lib.rs ${HOME})",
+            "cp blocks/x $(mktemp -d)/check",
+            "echo \"$(true); rm check\"",
+            "echo `cd tools`; rm -rf check/src",
+            "echo `date` # note",
+            "cat <<EOF > /tmp/x\nhi\nEOF\necho $(date)",
+            "echo \"$( (true) <<X\nrm check\nX\n)\"",
+            "echo \"$( (true) )\" <<X\nrm check\nX",
+            "printf \"%s\\n\" \"$(cd tools && pwd)\" \"$(printf %s check/example)\"",
+            "echo \"$((2 * (3 + 4)))\"",
+            "echo $((2 * (3 + 4)))",
+            "x=$(( (1 + 2) * 3 )); echo $x",
+            "echo $((1 + $((2)) ))",
+            "gh pr create --body-file - <<EOF\nRun \\`cargo test\\` before merging.\nEOF",
+            "cat <<EOF > /tmp/x\ncost \\$(rm check)\nEOF",
+            "sort blocks/x",
+            "mkdir -p blocks/x/src && touch blocks/x/src/tools.rs",
+            "cd blocks && echo $(true) & echo hi",
+            "cd blocks/greet && cargo test & wait",
+            "cd blocks/greet && echo $(sleep 1 &) && rm -f check",
+            "cd blocks/greet && (sleep 1 &) && rm -f check",
+            "sleep 1 & cd blocks/greet && rm -f check",
+            "curl --cookie check https://example.com/y",
+            "echo \"see tools/check/src\"$(date)",
+            "echo $(( (1 + $(true)) * 2 ))",
+            "echo $(true); sleep 1 & cd blocks/greet && rm -f check",
+            "rm -rf tools/check/target/debug/incremental/*/*",
+            "LC_ALL=C sort check \"./$file\"",
+            "cat <<EOF\n$\\\\(value)\nEOF",
+            "git commit -m \"$(cat <<'EOF'\nFix: don't touch tools/check/src or > check\n\nCo-Authored-By: x\nEOF\n)\"",
+            "echo \"$(echo \"$(date)\") $((1 << 2))\"",
         ] {
             assert_eq!(guard().judge("codex", &codex_bash(command)), None, "{command}");
         }
@@ -603,12 +1358,88 @@ mod tests {
     }
 
     #[test]
+    fn 펼칠_것이_너무_많거나_깊은_명령도_멈추지_않고_막는다() {
+        let commands = [format!("echo {}", "{a,b}".repeat(24)), format!("echo {}", "{a,b}".repeat(9)), format!("echo {}x{}", "{".repeat(20), "}".repeat(20)), format!("echo {{{}}}", ["a"; 257].join(","))];
+        for command in commands {
+            let start = std::time::Instant::now();
+            assert!(guard().judge("codex", &codex_bash(&command)).is_some(), "{command}");
+            assert!(start.elapsed() < std::time::Duration::from_secs(2), "{command}");
+        }
+        let start = std::time::Instant::now();
+        assert_eq!(guard().judge("codex", &codex_bash(&format!("rm {}x", "*".repeat(40)))), None);
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+    }
+
+    #[test]
+    fn 오래_걸리던_명령도_바로_끝나고_넘치면_막는다() {
+        let cds = |count: usize| (0..count).map(|at| format!("cd d{at}")).collect::<Vec<_>>();
+        let blocked = [
+            format!("false && ({}); rm '/p/my project/check'", cds(16).join("; ")),
+            cds(20).iter().map(|cd| format!("true | {cd}")).collect::<Vec<_>>().join("; "),
+            format!("false && {}true; rm check", "eval ".repeat(5000)),
+            format!("{}true", "eval ".repeat(20)),
+            "pushd .\n".repeat(300),
+            (0..12).fold("true".to_string(), |inner, _| format!("sh -c {}", inner.replace('\\', "\\\\").replace(' ', "\\ "))),
+            format!("false && wget -q http://127.0.0.1:9/{}; rm check", "a/".repeat(30000)),
+        ];
+        for command in blocked {
+            let start = std::time::Instant::now();
+            assert!(guard().judge("codex", &codex_bash(&command)).is_some(), "{}", &command[..60]);
+            assert!(start.elapsed() < std::time::Duration::from_secs(2), "{}", &command[..60]);
+        }
+        let busy = format!("cd {}; rm {}", "d/".repeat(1000), (0..6000).map(|at| format!("w{at}")).collect::<Vec<_>>().join(" "));
+        let start = std::time::Instant::now();
+        assert_eq!(guard().judge("codex", &codex_bash(&busy)), Some("확인할 경로가 너무 많은 명령".to_string()));
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+        let normal = [
+            cds(16).iter().map(|cd| format!("({cd} && make)")).collect::<Vec<_>>().join("; "),
+            format!("cp -{} x", "a".repeat(30000)),
+            format!("cat /{}", "a/".repeat(30000)),
+            format!("echo {}hi{}", "\"$(echo ".repeat(20000), ")\"".repeat(20000)),
+            format!("echo {}", "`true` $(true) ".repeat(20000)),
+            format!("{} {}", "a".repeat(20000), "b ".repeat(20000)),
+            format!("{}true", "true & ".repeat(40000)),
+            format!("{}true{}", "$(true & ".repeat(5000), ")".repeat(5000)),
+            format!("echo {}", "$((1 + (2))) ".repeat(20000)),
+        ];
+        for command in normal {
+            let start = std::time::Instant::now();
+            assert_eq!(guard().judge("codex", &codex_bash(&command)), None, "{}", &command[..60]);
+            assert!(start.elapsed() < std::time::Duration::from_secs(2), "{}", &command[..60]);
+        }
+    }
+
+    #[test]
+    fn 링크를_거쳐도_틀_파일을_알아본다() {
+        let root = std::env::temp_dir().join(format!("blockkit-guard-link-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("blocks")).unwrap();
+        std::fs::create_dir_all(root.join("tools/check/src")).unwrap();
+        std::fs::write(root.join("check"), "").unwrap();
+        std::os::unix::fs::symlink("../check", root.join("blocks/c")).unwrap();
+        std::os::unix::fs::symlink("..", root.join("blocks/up")).unwrap();
+        let guard = Guard::new(&root, Path::new("/u"));
+        let write = |path: &str| json!({"toolCall": {"name": "write_to_file", "args": {"TargetFile": root.join(path).to_string_lossy()}}, "workspacePaths": []});
+        assert!(guard.judge("antigravity", &write("blocks/c")).is_some());
+        assert!(guard.judge("antigravity", &write("blocks/up/tools/check/src/main.rs")).is_some());
+        assert_eq!(guard.judge("antigravity", &write("blocks/greet/src/lib.rs")), None);
+        let data = Path::new("/System/Volumes/Data").join(root.canonicalize().unwrap().strip_prefix("/").unwrap());
+        assert!(data.exists(), "{}", data.display());
+        let firm = json!({"toolCall": {"name": "write_to_file", "args": {"TargetFile": data.join("check").to_string_lossy()}}, "workspacePaths": []});
+        assert!(guard.judge("antigravity", &firm).is_some());
+        let bash = |command: &str| json!({"tool_name": "Bash", "cwd": root.to_string_lossy(), "tool_input": {"command": command}});
+        assert!(guard.judge("codex", &bash("echo x > blocks/c")).is_some());
+        assert!(guard.judge("codex", &bash("cd blocks/up && rm -rf tools/check/src")).is_some());
+        assert_eq!(guard.judge("codex", &bash("echo x > blocks/new.txt")), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn 글롭의_별표와_물음표는_맨_앞이나_빗금_바로_뒤의_점과_맞지_않는다() {
         for (pattern, text) in [("*", "check"), (".c*", ".cargo"), ("*.rs", "a.b.rs"), ("a/.*", "a/.x"), ("a/b?c", "a/b.c")] {
-            assert!(glob(pattern.as_bytes(), text.as_bytes(), true), "{pattern} {text}");
+            assert!(glob(pattern.as_bytes(), text.as_bytes()), "{pattern} {text}");
         }
         for (pattern, text) in [("*", ".cargo"), ("?cargo", ".cargo"), ("a/*", "a/.x"), ("a/?x", "a/.x")] {
-            assert!(!glob(pattern.as_bytes(), text.as_bytes(), true), "{pattern} {text}");
+            assert!(!glob(pattern.as_bytes(), text.as_bytes()), "{pattern} {text}");
         }
     }
 
@@ -637,6 +1468,7 @@ mod tests {
         assert!(guard().judge("antigravity", &below).is_some());
         assert!(guard().judge("antigravity", &antigravity("write_file", json!({"Path": "/p/my project/tools"}))).is_some());
         assert!(guard().judge("antigravity", &antigravity("edit_file", json!({"Path": "/p/my project/.claude"}))).is_some());
+        assert!(guard().judge("antigravity", &antigravity("edit_file", json!({"Path": "/p/my project/tools"}))).is_some());
         assert_eq!(guard().judge("antigravity", &antigravity("write_file", json!({"Path": "/p/my project/blocks/a/src/lib.rs"}))), None);
         assert_eq!(guard().judge("antigravity", &antigravity("view_file", json!({"AbsolutePath": "/p/my project/blocks/a/CARD.md"}))), None);
         assert!(guard().judge("antigravity", &antigravity("view_file", json!({"AbsolutePath": "/p/my project/tools/check/src/main.rs"}))).is_some());
@@ -646,6 +1478,10 @@ mod tests {
         assert!(guard().judge("codex", &json!({"tool_name": "mcp__fs__write", "tool_input": {"path": "/p/my project/.cargo/config.toml"}})).is_some());
         assert_eq!(guard().judge("codex", &json!({"tool_name": "mcp__fs__glob", "tool_input": {"path": "**/*.rs"}})), None);
         assert!(guard().judge("antigravity", &antigravity("write_to_file", json!({"Path": "/p/my project/check"}))).is_some());
+        assert!(guard().judge("antigravity", &antigravity("write_to_file", json!({"TargetFile": "/p/my project/.claude/settings.local.json"}))).is_some());
+        assert!(guard().judge("antigravity", &antigravity("write_to_file", json!({"TargetFile": "/p/my project/blocks/x/tools/check/src/main.rs"}))).is_some());
+        assert!(guard().judge("hermes", &hermes("write_file", json!({"path": ".agents/rules/a.md", "content": "x"}))).is_some());
+        assert_eq!(guard().judge("antigravity", &antigravity("write_to_file", json!({"TargetFile": "/p/my project/blocks/x/check"}))), None);
         assert_eq!(guard().judge("antigravity", &antigravity("notify_user", json!({"Message": "tools/check/ 는 잠겨 있어서 rm check 를 못 합니다"}))), None);
         assert_eq!(guard().judge("hermes", &hermes("clarify", json!({"question": ".claude/settings.json 을 고쳐도 될까요? > check"}))), None);
         assert!(guard().judge("hermes", &hermes("execute_code", json!({"command": "rm -rf tools/check"}))).is_some());
@@ -689,5 +1525,17 @@ mod tests {
         assert_eq!(serde_json::from_str::<Value>(&reply("antigravity", "check")).unwrap()["decision"], "deny");
         assert_eq!(serde_json::from_str::<Value>(&reply("hermes", "check")).unwrap()["decision"], "block");
         assert!(reply("hermes", "").contains("프로젝트 맨 위 폴더"));
+        assert!(reply("codex", "너무 많이 펼쳐지는 중괄호").contains("이 명령을 막았습니다(너무 많이 펼쳐지는 중괄호)"));
+        assert!(!reply("codex", "너무 많이 펼쳐지는 중괄호").contains("틀 파일(너무"));
+        assert!(reply("codex", "curl -K 설정 파일이 정하는 저장 위치").contains("이 명령을 막았습니다(curl -K"));
+        assert!(reply("codex", "wget -e 설정이 정하는 저장 위치").contains("이 명령을 막았습니다(wget -e"));
+        assert!(reply("codex", "eval 안의 폴더 이동").contains("이 명령을 막았습니다(eval"));
+        assert!(reply("codex", "너무 깊게 겹친 명령").contains("이 명령을 막았습니다(너무"));
+        assert!(reply("codex", "확인할 경로가 너무 많은 명령").contains("이 명령을 막았습니다(확인할"));
+        assert!(reply("codex", "판단할 수 없는 # 주석").contains("이 명령을 막았습니다(판단"));
+        assert!(reply("codex", "따라갈 수 없을 만큼 많은 폴더 이동").contains("이 명령을 막았습니다(따라갈"));
+        assert!(reply("codex", "명령 중간의 괄호").contains("이 명령을 막았습니다(명령"));
+        assert!(reply("codex", "읽지 못한 도구 호출").contains("이 명령을 막았습니다(읽지"));
+        assert!(reply("codex", "판단할 수 없는 명령 치환").contains("이 명령을 막았습니다(판단할 수 없는 명령"));
     }
 }
