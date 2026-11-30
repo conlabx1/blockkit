@@ -1,5 +1,5 @@
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -20,6 +20,8 @@ pub struct UnitInfo {
     pub kind: String,
     pub name: String,
     pub rel: String,
+    pub role: String,
+    pub group: String,
     pub doing: String,
     pub input: String,
     pub output: String,
@@ -41,6 +43,8 @@ pub struct CheckResult {
     pub status: String,
     pub summary: String,
     pub gates: Vec<GateStatus>,
+    pub unit_issues: BTreeMap<String, Vec<String>>,
+    pub failed_rules: BTreeMap<String, Vec<String>>,
     pub raw_output: String,
     pub house_html_exists: bool,
 }
@@ -139,7 +143,7 @@ fn is_allowed_code_file(parts: &[String]) -> bool {
                 && rest.last().is_some_and(|f| f.ends_with(".rs"))
         }
         ["app", "Cargo.toml"] | ["app", "src", "main.rs"] => true,
-        ["app", "tests", rest @ ..] => {
+        ["app", "tests", rest @ ..] | ["app", "src", "flows", rest @ ..] => {
             !rest.is_empty() && rest.last().is_some_and(|f| f.ends_with(".rs"))
         }
         _ => false,
@@ -214,10 +218,21 @@ pub fn write_card_file(root: &Path, unit_rel: &str, content: &str) -> Result<(),
     atomic_write(&root.join(card_rel), content).map_err(|e| format!("카드 저장 실패: {e}"))
 }
 
-pub fn parse_card(raw: &str) -> (String, String, String, Vec<ForbiddenRule>) {
+fn default_role(kind: &str) -> &'static str {
+    if kind == "doors" { "외부 연결" } else { "핵심 규칙" }
+}
+
+fn trimmed_or<'a>(text: &'a str, fallback: &'a str) -> &'a str {
+    match text.trim() {
+        "" => fallback,
+        value => value,
+    }
+}
+
+pub fn parse_card(kind: &str, name: &str, raw_card: String) -> UnitInfo {
     let mut sections: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut current: Option<String> = None;
-    for line in raw.lines() {
+    for line in raw_card.lines() {
         let trimmed = line.trim();
         if let Some(heading) = trimmed.strip_prefix("## ") {
             let key = heading.trim().to_string();
@@ -252,15 +267,23 @@ pub fn parse_card(raw: &str) -> (String, String, String, Vec<ForbiddenRule>) {
         }
     }
 
-    (
-        join_section("하는 일"),
-        join_section("입력"),
-        join_section("출력"),
+    UnitInfo {
+        kind: kind.to_string(),
+        name: name.to_string(),
+        rel: format!("{kind}/{name}"),
+        role: trimmed_or(&join_section("역할"), default_role(kind)).to_string(),
+        group: trimmed_or(&join_section("그룹"), "공통").to_string(),
+        doing: join_section("하는 일"),
+        input: join_section("입력"),
+        output: join_section("출력"),
         forbidden,
-    )
+        raw_card,
+    }
 }
 
-pub fn format_card(doing: &str, input: &str, output: &str, forbidden: &[ForbiddenRule]) -> String {
+pub fn format_card(
+    role: &str, group: &str, doing: &str, input: &str, output: &str, forbidden: &[ForbiddenRule],
+) -> String {
     let mut out = String::new();
     out.push_str("## 하는 일\n\n");
     out.push_str(if doing.trim().is_empty() {
@@ -292,6 +315,11 @@ pub fn format_card(doing: &str, input: &str, output: &str, forbidden: &[Forbidde
             }
         }
     }
+    for (title, text) in [("역할", role.trim()), ("그룹", group.trim())] {
+        if !text.is_empty() {
+            out.push_str(&format!("\n## {title}\n\n{text}\n"));
+        }
+    }
     out
 }
 
@@ -310,28 +338,129 @@ pub fn scan_units(root: &Path) -> Vec<UnitInfo> {
             .collect();
         names.sort();
         for name in names {
-            let rel = format!("{kind}/{name}");
             let raw_card = fs::read_to_string(dir.join(&name).join("CARD.md")).unwrap_or_default();
-            let (doing, input, output, forbidden) = parse_card(&raw_card);
-            units.push(UnitInfo {
-                kind: kind.to_string(),
-                name,
-                rel,
-                doing,
-                input,
-                output,
-                forbidden,
-                raw_card,
-            });
+            units.push(parse_card(kind, &name, raw_card));
         }
     }
     units
 }
 
+// 주석과 문자열에 적힌 예시를 연결선으로 세지 않고, 이름과 :: 또는 use만 읽는다.
+fn flow_tokens(mut src: &str) -> impl Iterator<Item = &str> {
+    std::iter::from_fn(move || loop {
+        src = src.trim_start();
+        let first = src.chars().next()?;
+        if src.starts_with("//") {
+            src = src.split_once('\n').map_or("", |(_, tail)| tail);
+            continue;
+        }
+        if let Some(mut rest) = src.strip_prefix("/*") {
+            let mut depth = 1;
+            while depth > 0 {
+                let at = rest.find(['/', '*'])?;
+                rest = &rest[at..];
+                if let Some(tail) = rest.strip_prefix("*/") {
+                    depth -= 1;
+                    rest = tail;
+                } else if let Some(tail) = rest.strip_prefix("/*") {
+                    depth += 1;
+                    rest = tail;
+                } else {
+                    rest = &rest[1..];
+                }
+            }
+            src = rest;
+            continue;
+        }
+        if let Some(raw) = ["br", "cr", "r"].iter().find_map(|prefix| src.strip_prefix(prefix)) {
+            let hashes = raw.len() - raw.trim_start_matches('#').len();
+            if let Some(body) = raw[hashes..].strip_prefix('"') {
+                let end = format!("\"{}", &raw[..hashes]);
+                src = body.split_once(&end).map_or("", |(_, tail)| tail);
+                return Some("");
+            }
+        }
+        let body = &src[first.len_utf8()..];
+        if first == '"' || (first == '\'' && (body.starts_with('\\') || body.chars().nth(1) == Some('\''))) {
+            let mut chars = body.chars();
+            while let Some(ch) = chars.next() {
+                if ch == first { break; }
+                if ch == '\\' { chars.next(); }
+            }
+            src = chars.as_str();
+            return Some("");
+        }
+        if let Some(tail) = src.strip_prefix("::") {
+            src = tail;
+            return Some("::");
+        }
+        let ident = src.strip_prefix("r#").unwrap_or(src);
+        let end = ident.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(ident.len());
+        if end > 0 {
+            src = &ident[end..];
+            return Some(&ident[..end]);
+        }
+        let token = &src[..first.len_utf8()];
+        src = body;
+        return Some(token);
+    })
+}
+
+fn flow_references(source: &str) -> BTreeSet<&str> {
+    let mut previous = "";
+    let mut references = BTreeSet::new();
+    for token in flow_tokens(source) {
+        if token == "::" {
+            references.insert(previous);
+        } else if previous == "use" {
+            references.insert(token);
+        }
+        previous = token;
+    }
+    references
+}
+
+pub fn scan_architecture(root: &Path, units: &[UnitInfo]) -> Value {
+    let mut files = Vec::new();
+    for (rel, recursive) in [("app/src/main.rs", false), ("app/src/flows", true)] {
+        let rel = Path::new(rel);
+        if ensure_no_symlink_along(root, rel).is_ok() {
+            visit_files(root, rel, recursive, &mut |file, _| {
+                if file.extension().is_some_and(|ext| ext == "rs") {
+                    files.push(file.to_owned());
+                }
+            });
+        }
+    }
+    files.sort_by(|a, b| {
+        let main = Path::new("app/src/main.rs");
+        (a != main, a).cmp(&(b != main, b))
+    });
+
+    let mut flows = Vec::new();
+    let mut edges = Vec::new();
+    for file in files {
+        let Ok(source) = fs::read_to_string(root.join(&file)) else { continue };
+        let id = file.to_string_lossy().replace('\\', "/");
+        let name = file.file_stem().unwrap_or_default().to_string_lossy();
+        let references = flow_references(&source);
+        let uses: Vec<_> = units.iter()
+            .filter(|unit| references.contains(unit.name.as_str()))
+            .map(|unit| unit.rel.as_str())
+            .collect();
+        edges.extend(uses.iter().map(|unit| json!({ "from": id, "to": unit })));
+        flows.push(json!({ "id": id, "name": name, "uses": uses }));
+    }
+    json!({ "flows": flows, "edges": edges })
+}
+
 pub fn watch_fingerprint(root: &Path) -> String {
     let mut files = Vec::new();
+    let mut collect = |rel: &Path, meta: &fs::Metadata| {
+        files.push((rel.to_owned(), meta.len(), meta.modified().ok()));
+    };
     for dir in ["blocks", "doors", "app"] {
-        collect_watch_metadata(root, Path::new(dir), true, &mut files);
+        visit_files(root, Path::new(dir), true, &mut collect);
     }
     for file in [
         "Cargo.toml",
@@ -343,7 +472,7 @@ pub fn watch_fingerprint(root: &Path) -> String {
     ] {
         let rel = Path::new(file);
         if ensure_no_symlink_along(root, rel).is_ok() {
-            collect_watch_metadata(root, rel, false, &mut files);
+            visit_files(root, rel, false, &mut collect);
         }
     }
     files.sort_unstable_by(|a, b| a.0.cmp(&b.0));
@@ -352,25 +481,20 @@ pub fn watch_fingerprint(root: &Path) -> String {
     format!("{:016x}", hasher.finish())
 }
 
-fn collect_watch_metadata(
-    root: &Path,
-    rel: &Path,
-    recursive: bool,
-    files: &mut Vec<(PathBuf, u64, Option<SystemTime>)>,
-) {
+fn visit_files(root: &Path, rel: &Path, recursive: bool, visit: &mut impl FnMut(&Path, &fs::Metadata)) {
     let path = root.join(rel);
     let Ok(meta) = fs::symlink_metadata(&path) else {
         return;
     };
     if meta.is_file() {
-        files.push((rel.to_owned(), meta.len(), meta.modified().ok()));
+        visit(rel, &meta);
     } else if recursive
         && meta.is_dir()
-        && !rel.ends_with("target")
+        && (!rel.ends_with("target") || rel.starts_with("app/src/flows"))
         && let Ok(entries) = fs::read_dir(path)
     {
         for entry in entries.flatten() {
-            collect_watch_metadata(root, &rel.join(entry.file_name()), true, files);
+            visit_files(root, &rel.join(entry.file_name()), true, visit);
         }
     }
 }
@@ -401,46 +525,107 @@ pub fn run_check(root: &Path, offline: bool) -> CheckResult {
             status: "fail".to_string(),
             summary: format!("점검을 실행하지 못했습니다: {err}"),
             gates: Vec::new(),
+            unit_issues: BTreeMap::new(),
+            failed_rules: BTreeMap::new(),
             raw_output: err.to_string(),
             house_html_exists: false,
         },
     }
 }
 
+fn issue_location<'a>(root: &Path, detail: &'a str) -> Option<(&'a str, &'a str)> {
+    let detail = ["실패: ", "건너뜀: ", "돌지 않음: "].iter()
+        .find_map(|prefix| detail.strip_prefix(prefix)).unwrap_or(detail);
+    let detail = root.to_str().and_then(|root| detail.strip_prefix(root))
+        .and_then(|rest| rest.strip_prefix('/')).unwrap_or(detail);
+    if let Some(message) = detail.strip_prefix("조립(app):") {
+        return Some(("app", message));
+    }
+    let path_end = detail.find(|c: char| c == ':' || c.is_whitespace()).unwrap_or(detail.len());
+    let path = &detail[..path_end];
+    let mut parts = path.split('/');
+    let kind = parts.next()?;
+    let owner = match kind {
+        "app" => "app",
+        "blocks" | "doors" => {
+            let name = parts.next().filter(|name| !name.is_empty())?;
+            &path[..kind.len() + 1 + name.len()]
+        }
+        _ => return None,
+    };
+    Some((owner, &detail[path_end..]))
+}
+
+fn issue_rule_ids(message: &str) -> BTreeSet<String> {
+    // 잘못 쓴 카드에 보여 주는 형식 예시 자체의 N1은 실패 번호가 아니다.
+    let message = message.split_once("형태로 적습니다:").map_or(message, |(_, example)| example);
+    let bracketed = message.match_indices("[N").filter_map(|(at, _)| {
+        message[at + 2..].split_once(']').map(|(digits, _)| digits)
+    });
+    let test_names = message.split(|c: char| !c.is_alphanumeric() && c != '_').filter_map(|word| {
+        word.strip_prefix('n')?.split_once('_').map(|(digits, _)| digits)
+    });
+    bracketed.chain(test_names)
+        .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+        .map(|s| format!("N{s}"))
+        .collect()
+}
+
 fn parse_check_output(root: &Path, exit_code: i32, raw: &str) -> CheckResult {
     let mut gates = Vec::new();
     let mut summary = String::new();
+    let mut unit_issues = BTreeMap::<String, Vec<String>>::new();
+    let mut failed_rules = BTreeMap::<String, BTreeSet<String>>::new();
+    let mut last_owner = None;
     for line in raw.lines() {
         let trimmed = line.trim();
-        let (icon, st) = if trimmed.starts_with("✅ ") {
+        let (icon, st) = if line.starts_with("✅ ") {
             ("✅", "ok")
-        } else if trimmed.starts_with("⚠️ ") {
+        } else if line.starts_with("⚠️ ") {
             ("⚠️", "skip")
-        } else if trimmed.starts_with("❌ ") {
+        } else if line.starts_with("❌ ") {
             ("❌", "fail")
         } else {
             ("", "")
         };
-        if !icon.is_empty() {
-            let rest = trimmed.trim_start_matches(icon).trim();
-            if let Some((name, detail)) = rest.split_once(':') {
-                gates.push(GateStatus {
-                    icon: icon.to_string(),
-                    name: name.trim().to_string(),
-                    detail: detail.trim().to_string(),
-                    status: st.to_string(),
-                });
-            } else {
-                gates.push(GateStatus {
-                    icon: icon.to_string(),
-                    name: rest.to_string(),
-                    detail: String::new(),
-                    status: st.to_string(),
-                });
-            }
-        }
-        if let Some(after) = trimmed.strip_prefix("결과:") {
+        if let Some(after) = line.strip_prefix("결과:") {
             summary = after.trim().to_string();
+            last_owner = None;
+            continue;
+        }
+        let detail = if !icon.is_empty() {
+            let rest = trimmed.trim_start_matches(icon).trim();
+            let (name, detail) = rest.split_once(':').unwrap_or((rest, ""));
+            gates.push(GateStatus {
+                icon: icon.to_string(),
+                name: name.trim().to_string(),
+                detail: detail.trim().to_string(),
+                status: st.to_string(),
+            });
+            last_owner = None;
+            detail.trim()
+        } else if let Some(detail) = line.strip_prefix("     ") {
+            detail
+        } else {
+            continue;
+        };
+        if gates.last().is_none_or(|gate| gate.status != "fail") {
+            continue;
+        }
+        let location = if detail.starts_with(char::is_whitespace) {
+            last_owner.map(|owner| (owner, detail))
+        } else {
+            issue_location(root, detail)
+        };
+        last_owner = location.map(|(owner, _)| owner);
+        if let Some((owner, message)) = location {
+            unit_issues.entry(owner.to_string()).or_default().push(detail.trim().to_string());
+            if owner != "app" {
+                let ids = issue_rule_ids(message);
+                if !ids.is_empty() {
+                    failed_rules.entry(owner.to_string()).or_default().extend(ids);
+                }
+            }
         }
     }
 
@@ -466,6 +651,8 @@ fn parse_check_output(root: &Path, exit_code: i32, raw: &str) -> CheckResult {
         status,
         summary,
         gates,
+        unit_issues,
+        failed_rules: failed_rules.into_iter().map(|(owner, ids)| (owner, ids.into_iter().collect())).collect(),
         raw_output: raw.to_string(),
         house_html_exists,
     }
@@ -622,7 +809,9 @@ fn door_test_crate_name(name: &str) -> String {
     }
 }
 
-pub fn create_custom_unit(root: &Path, kind: &str, name: &str, doing: &str) -> Result<(), String> {
+pub fn create_custom_unit(
+    root: &Path, kind: &str, name: &str, doing: &str, role: &str, group: &str,
+) -> Result<(), String> {
     if !matches!(kind, "blocks" | "doors") || !validate_unit_name(name) {
         return Err("올바른 블록 또는 통로 이름이 아닙니다.".to_string());
     }
@@ -646,6 +835,8 @@ pub fn create_custom_unit(root: &Path, kind: &str, name: &str, doing: &str) -> R
             text => text,
         };
         let card = format_card(
+            trimmed_or(role, default_role(kind)),
+            trimmed_or(group, "공통"),
             doing,
             "글자 입력",
             "처리 결과",
@@ -814,6 +1005,8 @@ pub fn unit_to_json(unit: &UnitInfo) -> Value {
         "kind": unit.kind,
         "name": unit.name,
         "rel": unit.rel,
+        "role": unit.role,
+        "group": unit.group,
         "doing": unit.doing,
         "input": unit.input,
         "output": unit.output,
@@ -840,7 +1033,54 @@ pub fn check_to_json(check: &CheckResult) -> Value {
         "status": check.status,
         "summary": check.summary,
         "gates": gates,
+        "unit_issues": check.unit_issues,
+        "failed_rules": check.failed_rules,
         "raw_output": check.raw_output,
         "house_html_exists": check.house_html_exists,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 조립_파일의_코드에서만_온전한_부품_이름을_찾는다() {
+        let source = r##"
+            // example::call();
+            /* outer /* nested */ example::call(); */
+            let _ = r#"example::call() " use example"#;
+            let _ = "example::call(); \"use example\"";
+            let _ = '"';
+            use input as door;
+            use r#type;
+            greet_long /* 동작 */ ::run();
+        "##;
+        assert_eq!(flow_references(source), BTreeSet::from(["input", "type", "greet_long"]));
+    }
+
+    #[test]
+    fn 실패_관문의_원인만_경로와_번호에_연결한다() {
+        let raw = [
+            "❌ 시험: 실패 3건",
+            "     실패: blocks/greet_more: n12_빈_이름을_거른다",
+            "     돌지 않음: 조립(app): 전체_실행",
+            "     건너뜀: doors/input: n1_입력",
+            "❌ 패턴: 실패 1건",
+            "     blocks/greet/src/n9_helper.rs:3 금지 사항 [N2], [N10], [N2]",
+            "       설명 한 줄",
+            "     README.md: app/src/flows/test.rs 참고",
+            "⚠️ 의존성: 확인하지 못함",
+            "     blocks/other: [N1]",
+            "결과: 실패 2개",
+        ].join("\n");
+        let check = parse_check_output(Path::new("."), 1, &raw);
+        assert_eq!(check.failed_rules["blocks/greet"], ["N10", "N2"]);
+        assert_eq!(check.unit_issues["blocks/greet"].len(), 2);
+        assert_eq!(check.failed_rules["blocks/greet_more"], ["N12"]);
+        assert_eq!(check.failed_rules["doors/input"], ["N1"]);
+        assert_eq!(check.unit_issues["app"].len(), 1);
+        assert!(!check.failed_rules.contains_key("app"));
+        assert!(!check.unit_issues.contains_key("blocks/other"));
+    }
 }

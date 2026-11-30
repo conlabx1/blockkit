@@ -302,6 +302,15 @@
    - 검증된 것:
      - `cargo test --locked --manifest-path tools/studio/Cargo.toml` 단위 3개·통합 22개(총 25개) 전부 통과, clippy 경고 0, `./check --offline` 실패 0·종료 코드 2, `diff-auditor` 최종 감사 PASS. 실제 실행 파일로 중단된 복원 자동 복구 확인.
    - 미검증: 실제 브라우저 화면에서의 육안 확인.
+17. 2026-11-30 공방 2.0 1차 업그레이드(복잡한 앱용 아키텍처 지도·조립 흐름 분리·포팅/하네스 지시서·실행 시나리오, `app/src/flows/*.rs` 는 직접 최소 수정, `tools/studio` 는 `run-worker.sh` Codex 구현 → `diff-auditor` 감사).
+   - 바뀐 것:
+     - 점검 엔진(`tools/check/src/gates.rs`, `tests/gates.rs`, `AGENTS.md`): 기능별 조립 파일(`app/src/flows/*.rs`)을 허용하고 기존 판단 금지·바깥 접근 금지 규칙을 동일하게 적용했다.
+     - 공방 2.0(`tools/studio/src/project.rs`, `http.rs`, `ui.rs`): `CARD.md` 의 선택 섹션 `## 역할`·`## 그룹` 파싱/저장, `scan_architecture` 정적 연결 그래프 추출, 부품·금지 사항 번호(`N1` 등)별 실패 정밀 매핑, 역할별 구역·그룹 접기/펼치기·검색/필터·SVG 연결선·영향 범위 하이라이트 지도, 원클릭 하네스 수정/기능/포팅 지시서 복사, 실행 시나리오 프리셋을 추가했다.
+   - 검증된 것:
+     - `tools/check`: 단위 40개·관문 65개(`조립_흐름_파일도_판단과_바깥_접근을_막는다` 포함) 통과, 엄격한 clippy 경고 0.
+     - `tools/studio`: 단위 5개·통합 24개(총 29개) 통과, 엄격한 clippy 경고 0.
+     - `./check --offline` 실패 0·종료 코드 2, `diff-auditor` 최종 감사 PASS.
+   - 미검증: 실제 브라우저 화면 배치와 시스템 클립보드 복사 동작의 육안 확인.
 
 ## 명령
 

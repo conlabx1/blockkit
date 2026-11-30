@@ -399,6 +399,7 @@ fn code_place(parts: &[&str]) -> bool {
         parts,
         ["blocks" | "doors", _, "src" | "tests", _, ..]
             | ["app", "src", "main.rs"]
+            | ["app", "src", "flows", _, ..]
             | ["app", "tests", _, ..]
             | ["tools", "check", "src" | "tests", _, ..]
             | ["tools", "studio", "src" | "tests", _, ..]
@@ -455,7 +456,7 @@ pub fn cards(project: &Project) -> Gate {
         } else if *kind == Kind::File && COMPILED.contains(&extension.as_str()) {
             problems.push(format!("{rel}: 컴파일된 코드 파일입니다. 읽고 점검할 수 없는 코드는 프로젝트에 두지 않습니다."));
         } else if *kind == Kind::File && extension == "rs" && !code_place(&parts) {
-            problems.push(format!("{rel}: 정해진 자리 밖에 놓인 코드 파일입니다. 코드는 블록·통로의 src/ 와 tests/, app/src/main.rs, app/tests/ 에 둡니다."));
+            problems.push(format!("{rel}: 정해진 자리 밖에 놓인 코드 파일입니다. 코드는 블록·통로의 src/ 와 tests/, app/src/main.rs, app/src/flows/, app/tests/ 에 둡니다."));
         }
     }
     if project.sources("app", &["tests"]).is_empty() {

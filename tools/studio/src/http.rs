@@ -13,10 +13,7 @@ const MAX_HEADER_LINES: usize = 100;
 pub fn build_state_json(root: &Path, check_opt: Option<project::CheckResult>) -> Value {
     let check = check_opt.unwrap_or_else(|| project::run_check(root, true));
     let fingerprint = project::watch_fingerprint(root);
-    let units: Vec<Value> = project::scan_units(root)
-        .iter()
-        .map(project::unit_to_json)
-        .collect();
+    let units = project::scan_units(root);
     let snapshots: Vec<Value> = snapshot::list(root)
         .iter()
         .map(snapshot::meta_to_json)
@@ -31,7 +28,8 @@ pub fn build_state_json(root: &Path, check_opt: Option<project::CheckResult>) ->
     json!({
         "fingerprint": fingerprint,
         "project_name": project_name,
-        "units": units,
+        "architecture": project::scan_architecture(root, &units),
+        "units": units.iter().map(project::unit_to_json).collect::<Vec<_>>(),
         "check": project::check_to_json(&check),
         "snapshots": snapshots,
         "catalog": catalog_items,
@@ -323,7 +321,16 @@ pub fn handle_http(
                         }
                     }
                 }
-                project::format_card(doing, inp, output, &forbidden)
+                let role = payload["role"].as_str();
+                let group = payload["group"].as_str();
+                let previous = if role.is_none() || group.is_none() {
+                    project::scan_units(root).into_iter().find(|u| u.rel == unit_rel)
+                } else {
+                    None
+                };
+                let role = role.or_else(|| previous.as_ref().map(|u| u.role.as_str()));
+                let group = group.or_else(|| previous.as_ref().map(|u| u.group.as_str()));
+                project::format_card(role.unwrap_or(""), group.unwrap_or(""), doing, inp, output, &forbidden)
             };
 
             if let Err(e) = snapshot::create(root, "card_save") {
@@ -360,7 +367,9 @@ pub fn handle_http(
                 let kind = payload["kind"].as_str().unwrap_or("");
                 let name = payload["name"].as_str().unwrap_or("");
                 let doing = payload["doing"].as_str().unwrap_or("");
-                project::create_custom_unit(root, kind, name, doing)
+                let role = payload["role"].as_str().unwrap_or("");
+                let group = payload["group"].as_str().unwrap_or("");
+                project::create_custom_unit(root, kind, name, doing, role, group)
             });
         }
         ("POST", "/api/unit/remove") => {

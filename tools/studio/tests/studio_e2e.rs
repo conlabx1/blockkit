@@ -157,6 +157,61 @@ fn parse_response(raw: &str) -> (u16, String) {
 }
 
 #[test]
+fn 아키텍처_지도가_조립_흐름과_부품_연결선_및_역할_그룹을_추출한다() {
+    let dir = clone_blockkit_project("architecture");
+    let flow = "app/src/flows/demo_flow.rs";
+    fs::create_dir_all(dir.join("app/src/flows")).unwrap();
+    fs::write(dir.join(flow), "pub use greet::greet;\n").unwrap();
+    let card_path = dir.join("blocks/greet/CARD.md");
+    let mut card = fs::read_to_string(&card_path).unwrap();
+    card.push_str("\n## 역할\n\n화면·입력\n\n## 그룹\n\n온보딩\n");
+    fs::write(card_path, card).unwrap();
+
+    let (status, body) = send_http(&TestServer::new(&dir), "GET", "/api/state", None);
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(status, 200);
+    let response: Value = serde_json::from_str(&body).unwrap();
+    let state = &response["state"];
+    let map = &state["architecture"];
+    assert!(map["flows"].as_array().expect("조립 흐름").contains(
+        &json!({"id":flow, "name":"demo_flow", "uses":["blocks/greet"]})
+    ));
+    assert!(map["edges"].as_array().expect("연결선").contains(
+        &json!({"from":flow, "to":"blocks/greet"})
+    ));
+    let units = state["units"].as_array().unwrap();
+    let greet = units.iter().find(|u| u["rel"] == "blocks/greet").unwrap();
+    assert_eq!(greet["role"], "화면·입력");
+    assert_eq!(greet["group"], "온보딩");
+    let input = units.iter().find(|u| u["rel"] == "doors/input").unwrap();
+    assert_eq!(input["role"], "외부 연결");
+    assert_eq!(input["group"], "공통");
+}
+
+#[test]
+fn 점검_실패가_부품과_금지_사항_번호별로_매핑된다() {
+    let dir = clone_blockkit_project("failed_rule");
+    let path = dir.join("blocks/greet/src/lib.rs");
+    let mut source = fs::read_to_string(&path).unwrap();
+    let marker = "    #[test]";
+    let function = source.find("    fn n1_").expect("N1 시험");
+    let start = source[..function].rfind(marker).unwrap();
+    let end = function + source[function..].find(marker).expect("다음 시험");
+    source.replace_range(start..end, "");
+    fs::write(path, source).unwrap();
+
+    let (status, body) = send_http(&TestServer::new(&dir), "GET", "/api/state", None);
+    fs::remove_dir_all(dir).unwrap();
+    assert_eq!(status, 200);
+    let response: Value = serde_json::from_str(&body).unwrap();
+    let check = &response["state"]["check"];
+    assert_eq!(check["status"], "fail", "{}", check["raw_output"]);
+    assert!(!check["unit_issues"]["blocks/greet"].as_array().expect("부품 문제").is_empty());
+    assert_eq!(check["failed_rules"]["blocks/greet"], json!(["N1"]));
+    assert!(check["unit_issues"].get("doors/input").is_none());
+}
+
+#[test]
 fn 안전_경계는_틀_파일과_경로_이탈_쓰기를_모두_막는다() {
     let dir = make_temp_dir("guard");
     let blocked = [
@@ -173,6 +228,8 @@ fn 안전_경계는_틀_파일과_경로_이탈_쓰기를_모두_막는다() {
         "blocks/greet/CARD.md",
         "blocks/BadName/src/lib.rs",
         "blocks/greet/notes.txt",
+        "app/src/flows/demo.txt",
+        "app/src/flow.rs",
     ];
     for path in blocked {
         assert!(
@@ -183,6 +240,8 @@ fn 안전_경계는_틀_파일과_경로_이탈_쓰기를_모두_막는다() {
 
     assert!(project::write_project_file(&dir, "blocks/greet/src/lib.rs", "pub fn ok() {}").is_ok());
     assert!(dir.join("blocks/greet/src/lib.rs").is_file());
+    assert!(project::write_project_file(&dir, "app/src/flows/billing/demo.rs", "pub fn run() {}").is_ok());
+    assert!(dir.join("app/src/flows/billing/demo.rs").is_file());
     assert!(project::write_card_file(&dir, "blocks/missing", "카드").is_err());
     assert!(!dir.join("blocks/missing").exists());
     let _ = fs::remove_dir_all(dir);
@@ -212,15 +271,28 @@ fn 새_부품을_만들고_점검을_통과한_뒤_제거할_수_있다() {
         &server,
         "POST",
         "/api/unit/create",
-        Some(r#"{"kind":"blocks","name":"tax_calc","doing":"세금 계산"}"#),
+        Some(r#"{"kind":"blocks","name":"tax_calc","doing":"세금 계산","role":"핵심 규칙","group":"정산"}"#),
     );
     assert_eq!(status, 200, "{body}");
     let created: Value = serde_json::from_str(&body).unwrap();
     assert_eq!(created["ok"], true);
     let card = fs::read_to_string(unit.join("CARD.md")).expect("생성된 카드");
-    assert_eq!(project::parse_card(&card).0, "세금 계산");
+    let card = project::parse_card("blocks", "tax_calc", card);
+    assert_eq!(card.doing, "세금 계산");
+    assert_eq!(card.role, "핵심 규칙");
+    assert_eq!(card.group, "정산");
     assert_eq!(created["state"]["snapshots"][0]["label"], "unit_create");
     assert_eq!(created["state"]["check"]["exit_code"], 2, "{body}");
+
+    let update = json!({
+        "unit_rel": "blocks/tax_calc", "doing": card.doing, "input": card.input,
+        "output": card.output, "role": "저장소", "forbidden": [{"id":"N1","text":"빈 값 거부"}]
+    });
+    let (status, body) = send_http(&server, "POST", "/api/card/save", Some(&update.to_string()));
+    assert_eq!(status, 200, "{body}");
+    let saved = project::parse_card("blocks", "tax_calc", fs::read_to_string(unit.join("CARD.md")).unwrap());
+    assert_eq!(saved.role, "저장소");
+    assert_eq!(saved.group, "정산", "요청에서 생략한 그룹 유지");
 
     let (status, body) = send_http(
         &server,
@@ -244,13 +316,15 @@ fn 부품_이름이_패키지_설정과_같아도_해당_의존성만_추가하�
     let dir = clone_blockkit_project("unit_name");
     let manifest = dir.join("app/Cargo.toml");
     let original = fs::read_to_string(&manifest).unwrap();
-    project::create_custom_unit(&dir, "doors", "name", " ").unwrap();
+    project::create_custom_unit(&dir, "doors", "name", " ", "", "").unwrap();
     let updated = fs::read_to_string(&manifest).unwrap();
     assert!(updated.contains(r#"name = { path = "../doors/name" }"#));
     assert!(dir.join("doors/name/tests/basic.rs").is_file());
     let card = fs::read_to_string(dir.join("doors/name/CARD.md")).unwrap();
-    assert_eq!(project::parse_card(&card).0, "새 부품 설명");
-    assert!(project::create_custom_unit(&dir, "blocks", "name", "").is_err());
+    assert!(card.contains("## 역할\n\n외부 연결"));
+    assert!(card.contains("## 그룹\n\n공통"));
+    assert_eq!(project::parse_card("doors", "name", card).doing, "새 부품 설명");
+    assert!(project::create_custom_unit(&dir, "blocks", "name", "", "", "").is_err());
     assert!(!dir.join("blocks/name").exists());
     let dev_dependencies = "\n[dev-dependencies]\n";
     let same_dependency = "  name = { path = \"../doors/name\" }\n";
@@ -263,7 +337,7 @@ fn 부품_이름이_패키지_설정과_같아도_해당_의존성만_추가하�
 #[test]
 fn 통로_이름이_rust_예약어여도_금지_사항_시험이_실행된다() {
     let dir = clone_blockkit_project("keyword_door");
-    project::create_custom_unit(&dir, "doors", "type", "").unwrap();
+    project::create_custom_unit(&dir, "doors", "type", "", "", "").unwrap();
     let check = project::run_check(&dir, true);
     fs::remove_dir_all(dir).unwrap();
     assert_eq!(check.exit_code, 2, "{}", check.raw_output);
@@ -273,7 +347,7 @@ fn 통로_이름이_rust_예약어여도_금지_사항_시험이_실행된다() 
 fn 시험을_컴파일할_수_없는_부품_이름은_생성_전에_거절한다() {
     let dir = clone_blockkit_project("reserved_crate");
     for (kind, name) in [("blocks", "std"), ("doors", "test"), ("doors", "self")] {
-        assert!(project::create_custom_unit(&dir, kind, name, "").is_err(), "{name}");
+        assert!(project::create_custom_unit(&dir, kind, name, "", "", "").is_err(), "{name}");
         assert!(!dir.join(kind).join(name).exists());
     }
     fs::remove_dir_all(dir).unwrap();
@@ -282,7 +356,7 @@ fn 시험을_컴파일할_수_없는_부품_이름은_생성_전에_거절한다
 #[test]
 fn 다른_종류의_사용자_부품과_이름이_겹치면_서랍_부품을_추가하지_않는다() {
     let dir = clone_blockkit_project("catalog_name");
-    project::create_custom_unit(&dir, "blocks", "clock", "").unwrap();
+    project::create_custom_unit(&dir, "blocks", "clock", "", "", "").unwrap();
     let manifest = dir.join("app/Cargo.toml");
     let original = fs::read(&manifest).unwrap();
 
@@ -303,7 +377,7 @@ fn 부품_연결_갱신에_실패하면_기존_부품과_의존성을_보존한�
     let lock = fs::read(dir.join("Cargo.lock")).unwrap();
     fs::write(dir.join("Cargo.toml"), "[workspace").unwrap();
 
-    assert!(project::create_custom_unit(&dir, "blocks", "tax_calc", "").is_err());
+    assert!(project::create_custom_unit(&dir, "blocks", "tax_calc", "", "", "").is_err());
     assert!(!dir.join("blocks/tax_calc").exists());
     assert_eq!(fs::read(&manifest).unwrap(), original);
     assert!(project::remove_unit(&dir, "blocks/greet").is_err());
@@ -443,6 +517,8 @@ fn http_서버가_상태_조회_카드_저장_실행_되돌리기_요청을_처�
         "doing": "임시로 바꾼 설명",
         "input": "이름",
         "output": "인사말",
+        "role": "화면·입력",
+        "group": "인증",
         "forbidden": [{"id":"N1","text":"빈 이름 거부"}]
     })
     .to_string();
@@ -452,7 +528,10 @@ fn http_서버가_상태_조회_카드_저장_실행_되돌리기_요청을_처�
     assert_eq!(save_json["ok"], true);
     let saved_card = fs::read_to_string(dir.join("blocks/greet/CARD.md")).expect("저장 직후 카드");
     assert_ne!(saved_card, orig_card);
-    assert_eq!(project::parse_card(&saved_card).0, "임시로 바꾼 설명");
+    let saved = project::parse_card("blocks", "greet", saved_card);
+    assert_eq!(saved.doing, "임시로 바꾼 설명");
+    assert_eq!(saved.role, "화면·입력");
+    assert_eq!(saved.group, "인증");
 
     let (st_undo, undo_body) = send_http(&server, "POST", "/api/undo", Some("{}"));
     assert_eq!(st_undo, 200);

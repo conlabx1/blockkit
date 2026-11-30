@@ -661,6 +661,26 @@ fn 조립_파일이_바깥을_직접_건드리면_실패한다() {
 }
 
 #[test]
+fn 조립_흐름_파일도_판단과_바깥_접근을_막는다() {
+    let project = Project::new();
+    project.write("app/src/flows/billing.rs", "pub fn run(text: &str) -> Result<String, String> {\n    sample::shout(text)\n}\n");
+    project.edit(APP, "fn main() -> Result<(), String> {", "mod flows {\n    pub mod billing;\n}\n\nfn main() -> Result<(), String> {\n    let _ = flows::billing::run(\"a\");");
+    project.passes();
+
+    project.write(
+        "app/src/flows/billing.rs",
+        "pub fn run(text: &str) -> Result<String, String> {\n    if text.is_empty() {\n        return Err(std::env::var(\"NAME\").unwrap_or_default());\n    }\n    sample::shout(text)\n}\n",
+    );
+    project.fails(
+        "통로",
+        &[
+            "app/src/flows/billing.rs:2 조립 파일에 판단",
+            "app/src/flows/billing.rs:3 조립 파일이 허용되지 않은 표준 라이브러리 std::env::var 을 썼습니다.",
+        ],
+    );
+}
+
+#[test]
 fn 다른_자리의_파일을_코드로_끌어올_수_없다() {
     let project = Project::new();
     project.add_unit("doors", "home", &with_test(DOOR_CODE));

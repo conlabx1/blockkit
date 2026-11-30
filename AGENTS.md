@@ -16,7 +16,7 @@
 | `rust-toolchain.toml` | Rust 버전 고정 |
 | `check`, `tools/check/` | 점검 실행기와 점검 명령. 점검 명령은 프로젝트와 따로 빌드되고, 프로젝트의 블록에 기대지 않는다 |
 
-- 코드 파일(`.rs`)은 블록·통로의 `src/` 와 `tests/`, `app/src/main.rs`, `app/tests/` 에만 둔다. `build.rs`, `examples/`, `benches/` 는 쓰지 않는다. `app/src/` 에는 `main.rs` 하나만 둔다.
+- 코드 파일(`.rs`)은 블록·통로의 `src/` 와 `tests/`, `app/src/main.rs`, `app/src/flows/`, `app/tests/` 에만 둔다. `build.rs`, `examples/`, `benches/` 는 쓰지 않는다. `app/src/` 바로 아래에는 `main.rs` 하나만 두고, 기능별 조립 파일이 필요하면 `app/src/flows/` 아래에 둔다.
 - 블록과 통로의 폴더 이름은 영어 소문자로 시작하고, 영어 소문자·숫자·밑줄만 쓴다. `Cargo.toml` 의 `name` 은 폴더 이름과 같게, `edition` 은 `"2024"` 로 적는다.
 - 블록과 통로는 `app/Cargo.toml` 의 `[dependencies]` 에 `이름 = { path = "../blocks/이름" }` 꼴로 이어야 한다. 이어지지 않은 블록은 빌드도 시험도 되지 않아서 점검이 실패로 알린다. 맨 위 `Cargo.toml` 의 `members` 에는 `"app"` 하나만 둔다.
 - 블록의 파일은 직접 만든다. `cargo new` 와 `cargo init` 은 쓰지 않는다. 맨 위 `Cargo.toml` 의 `members` 를 승인 질문 없이 고쳐서 점검이 실패하기 때문이다.
@@ -31,7 +31,7 @@
 - 표준 라이브러리는 `std::모듈::이름` 까지 경로로 적는다. `use std as s;` 처럼 경로 없이 쓰거나, 모듈·함수·변수에 `std`·`core`·`alloc` 이라는 이름을 붙이면 점검이 어디에 닿는지 알 수 없어서 실패로 본다.
 - 블록의 `src/` 안에 둔 시험(`#[cfg(test)] mod tests`)도 위의 블록 규칙을 그대로 받는다. 파일이나 화면 같은 바깥을 써야 하는 시험은 `tests/` 폴더에 둔다.
 - 통로를 몇 번, 어떤 순서로 부를지 정하는 판단은 블록이 한다.
-- 조립 파일(`app/src/main.rs`)에는 판단을 두지 않는다. `if`, `match`, `for`, `while`, `loop`, `else`, `&&`, 그리고 `|` 가 든 줄(클로저 포함)은 점검이 판단으로 본다. 통로의 함수는 클로저로 감싸지 않고 이름으로 넘긴다. 예: `order::total(&items, price_door::fetch)`. 오류를 위로 넘기는 `?` 는 쓸 수 있다.
+- 조립 파일(`app/src/main.rs` 와 `app/src/flows/*.rs`)에는 판단을 두지 않는다. `if`, `match`, `for`, `while`, `loop`, `else`, `&&`, 그리고 `|` 가 든 줄(클로저 포함)은 점검이 판단으로 본다. 통로의 함수는 클로저로 감싸지 않고 이름으로 넘긴다. 예: `order::total(&items, price_door::fetch)`. 오류를 위로 넘기는 `?` 는 쓸 수 있다.
 - 조립 파일은 블록이 쓰는 표준 라이브러리에 더해 `std::env::args` 와 `std::process::ExitCode` 를 쓸 수 있고, 화면에 쓸 수 있다.
 - 다른 자리의 파일을 코드로 끌어오는 `#[path = "…"]` 와 `include!` 는 통로와 시험을 포함해 어디에서도 쓰지 않는다.
 - 통로는 실패를 `Result` 로 알린다(오류는 `String` 이나 카드에 적은 값). `panic!` 으로 알리지 않는다.
