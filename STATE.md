@@ -270,6 +270,15 @@
      - 검증된 것: 단위 40개·관문 64개 통과, clippy 깨끗.
      - 남은 것: 네온 요청서의 결과 확인과 원본 반영(주소 거짓 차단, 돌연변이 8개를 잡는 시험, 사용법 두 문장). Codex·Antigravity·Hermes 실제 세션에서 돌려 보지 않았다. Antigravity·Hermes 가 훅을 어느 폴더에서 돌리는지 미확인이다. `AGENTS.md` 「지킴이는 명령의 글자만 읽으므로」 문장 수정은 사용자 확인을 기다린다.
      - 2026-11-30 마무리: 위 네온 요청서 반영분(URL 낱말의 하위 잠금 거짓 차단 해소, 돌연변이 생존 8건 시험 보강, `사용법.md` 보강)을 확인했고, `cargo test --locked --manifest-path tools/check/Cargo.toml`(단위 40개·관문 64개 전부 통과), 엄격한 clippy(경고 0), `./check --offline`(실패 0, 종료 코드 2) 통과를 확인했다.
+13. 2026-11-30 Blockkit 공방(독립 앱 MVP, `tools/studio/` + `./studio`) 구축(사용자 「코덱스, 클로드코드, 안티그래비티 등등이 없어도 쉽게 코딩이 되는 도구」, 「원숭이도 만들고, 완성하고 유지보수가 쉽게」).
+   - 바뀐 것:
+     - `tools/check/src/gates.rs`: `SKIPPED` 에 `tools/studio/target`·`.blockkit-snapshots` 를 더하고 `code_place` 에 `tools/studio/src|tests` 를 허용했다. `.gitignore` 에 `.blockkit-snapshots/` 를 더했다.
+     - `tools/studio/`(별도 워크스페이스, 외부 부품 `serde_json = "1.0.154"` 하나만 사용)와 실행기 `./studio` 를 만들었다.
+     - `project.rs`·`snapshot.rs`·`catalog.rs`·`ai.rs`·`http.rs`·`ui.rs`: 구조화된 안전 경계(`blocks/<이름>`·`doors/<이름>`·`app/` 외 쓰기 차단), 자동 스냅샷 저장 및 되돌리기(최근 20개), 부품 서랍 3종(`blocks/money_split`, `doors/text_file`, `doors/clock`), 다중 AI 연결(Claude·Gemini·OpenAI·Ollama, `curl -K -` stdin 전달로 프로세스 인자 및 디스크 키 노출 차단, 점검 실패 시 최대 2회 자동 재시도), 인터랙티브 벽돌집·약속 카드 승인·앱 실행 UI 를 넣었다.
+   - 검증된 것:
+     - `cargo test --locked --manifest-path tools/studio/Cargo.toml` 4개 E2E 시험 전부 통과(틀 파일·경로 이탈 쓰기 차단, 부품 서랍 3종을 임시 사본에 추가 후 `./check --offline` 통과 확인, 스냅샷 저장/되돌리기 복원, 실제 HTTP 서버 `/`, `/api/state`, `/api/run`, `/api/card/save`, `/api/undo` 동작 확인).
+     - `tools/studio` 와 `tools/check` 엄격한 clippy 경고 0, `./check --offline` 실패 0·종료 코드 2, `./studio --no-open --port 0` 실서버 기동 후 `curl` 로 HTML·JSON 응답 확인.
+   - 미검증: 실제 API 키를 넣은 외부 AI 모델 응답 품질과 브라우저 대화형 화면에서의 더치페이 계산기 완주 시범.
 
 ## 명령
 
@@ -280,7 +289,15 @@
 ```
 
 ```bash
+./studio
+```
+
+```bash
 PATH="/opt/homebrew/opt/rustup/bin:$PATH" cargo test --locked --manifest-path tools/check/Cargo.toml
+```
+
+```bash
+PATH="/opt/homebrew/opt/rustup/bin:$PATH" cargo test --locked --manifest-path tools/studio/Cargo.toml
 ```
 
 ```bash

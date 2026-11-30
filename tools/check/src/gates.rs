@@ -16,7 +16,7 @@ pub const SKIP: &str = "⚠️";
 const SECTIONS: [&str; 4] = ["하는 일", "입력", "출력", "금지 사항"];
 /// 이 자리에 있을 때만 건너뛰는 폴더. 같은 이름이라도 다른 자리에 있으면 본다(코드를 숨기는 자리가 되지 않게).
 /// .claude/worktrees: Claude Code 가 만드는 작업 사본은 프로젝트 전체의 복사본이다. 사본은 그 안의 check 가 점검한다.
-const SKIPPED: [&str; 4] = [".git", "target", "tools/check/target", ".claude/worktrees"];
+const SKIPPED: [&str; 6] = [".git", "target", "tools/check/target", "tools/studio/target", ".claude/worktrees", ".blockkit-snapshots"];
 /// 읽고 점검할 수 없는 코드 파일의 확장자
 const COMPILED: [&str; 8] = ["rlib", "rmeta", "so", "dylib", "a", "o", "dll", "wasm"];
 
@@ -397,7 +397,11 @@ pub fn forbidden_ids(card: &BTreeMap<String, Vec<String>>) -> Vec<String> {
 fn code_place(parts: &[&str]) -> bool {
     matches!(
         parts,
-        ["blocks" | "doors", _, "src" | "tests", _, ..] | ["app", "src", "main.rs"] | ["app", "tests", _, ..] | ["tools", "check", "src" | "tests", _, ..]
+        ["blocks" | "doors", _, "src" | "tests", _, ..]
+            | ["app", "src", "main.rs"]
+            | ["app", "tests", _, ..]
+            | ["tools", "check", "src" | "tests", _, ..]
+            | ["tools", "studio", "src" | "tests", _, ..]
     )
 }
 

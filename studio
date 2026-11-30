@@ -1,0 +1,23 @@
+#!/bin/sh
+# Blockkit 공방(스튜디오)을 빌드해서 실행한다.
+# 사용법: ./studio [--no-open] [--port 4173]
+
+root=$(cd "$(dirname "$0")" && pwd) || exit 1
+cd "$root" || exit 1
+
+cargo=$(command -v cargo 2>/dev/null || true)
+for dir in /opt/homebrew/opt/rustup/bin /usr/local/opt/rustup/bin "$HOME/.cargo/bin"; do
+    if [ -x "$dir/cargo" ]; then
+        cargo=$dir/cargo
+        PATH="$dir:$PATH"
+        export PATH
+        break
+    fi
+done
+
+if [ -z "$cargo" ]; then
+    printf 'cargo 를 찾지 못했습니다. Rust 가 설치되어 있는지 확인해 주세요.\n' >&2
+    exit 1
+fi
+
+exec "$cargo" run -q --locked --manifest-path "$root/tools/studio/Cargo.toml" -- --root "$root" "$@"
