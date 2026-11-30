@@ -55,34 +55,86 @@ button:disabled{opacity:.55;cursor:not-allowed}
 .arch-controls .search-field{flex:1 1 150px}
 .arch-controls input,.arch-controls select{border:1px solid var(--line);border-radius:7px;padding:7px 9px;background:#fff;color:var(--ink);font:inherit;font-size:13px;height:34px}
 .arch-controls button{font-size:12px;padding:7px 9px;height:34px}
-.arch-map{position:relative;isolation:isolate;padding:14px 14px 14px var(--arch-gutter,30px);border-radius:10px;border:1px solid var(--line);background-color:#f6f3ed;background-image:radial-gradient(#d5cfc3 .7px,transparent .7px);background-size:12px 12px}
-.arch-edges{position:absolute;inset:0;width:100%;height:100%;z-index:-1;pointer-events:none}
-.arch-edge{fill:none;stroke:var(--wire);stroke-width:1.5;stroke-linejoin:round;stroke-linecap:round}
-.arch-edge.active{stroke:var(--accent);stroke-width:2.5}
-.arch-map h3{margin:0 0 8px;font-size:13px}
-.arch-map .zones-title{margin:24px 0 8px}
-.arch-nodes{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(150px,100%),1fr));gap:24px 8px}
-.arch-node{display:flex;flex-direction:column;align-items:flex-start;gap:4px;min-width:0;padding:8px 10px;background:var(--panel);color:var(--ink);border:1px solid #b8ad9b;border-radius:8px;text-align:left;overflow-wrap:anywhere}
-.arch-node.flow{background:#e8eef1;border-color:#9badb8}
-.arch-node:hover,.arch-node.neighbor{border-color:var(--accent);background:#edf5fb}
-.arch-node.selected{outline:2px solid var(--accent);outline-offset:1px;background:#e0edf7}
-.arch-node.has-issue{border:2px solid var(--fail)}
-.arch-node:focus-visible,.group-toggle:focus-visible{outline:3px solid #1659a0;outline-offset:3px}
-.arch-name{font:600 13px ui-monospace,Menlo,monospace}
-.arch-doing,.arch-empty{font-size:12px;font-weight:400;color:var(--muted)}
-.arch-doing{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.arch-rules{display:flex;flex-wrap:wrap;gap:4px}
-.arch-rule,.arch-issue{display:inline-block;border-radius:4px;padding:2px 5px;font-size:11px;font-weight:700}
-.arch-rule{background:#eee9df;color:#574c42}
-.arch-rule.fail,.arch-issue{background:#fbe4df;color:#992811}
-.arch-group{margin-top:10px;padding:9px;border:1px solid #d6cec0;border-radius:8px}
-.group-toggle{display:flex;align-items:center;gap:8px;background:#f6f3ed;color:var(--ink);padding:3px 6px;text-align:left;font-size:13px;overflow-wrap:anywhere}
-.group-toggle:before{content:"▾";color:var(--muted)}
-.group-toggle[aria-expanded=false]:before{content:"▸"}
-.group-count{font-size:11px;color:var(--muted);font-weight:500;white-space:nowrap}
-.arch-role{margin:10px 0 0}
-.arch-role h4{display:inline-block;background:#f6f3ed;margin:0 0 14px;font-size:12px;color:var(--muted)}
-.arch-empty{margin:6px 0}
+.arch-map{--shaft:clamp(78px,21%,148px);--rail-gap:clamp(14px,3%,24px);--steel:#425d61;--route:#006f73;
+  position:relative;isolation:isolate;container-type:inline-size;border:1px solid #a9b6af;border-radius:10px;background:#e6ebe4;overflow:hidden}
+.tower-site{position:relative;padding:0 clamp(10px,3%,26px) 15px;background:linear-gradient(#ccddd9,#f0ead9 165px,#e6ebe4 100%)}
+.tower-site.pass{background:linear-gradient(#192e3a,#405a61 110px,#dee5dd 265px,#e6ebe4)}
+.tower-roof{position:relative;isolation:isolate;min-height:100px;display:grid;grid-template-columns:var(--shaft) minmax(0,1fr);align-items:end;column-gap:var(--rail-gap)}
+.tower-roof::after{content:"";position:absolute;bottom:0;right:-4px;width:calc(100% - var(--shaft) - var(--rail-gap) + 8px);height:5px;background:#52696a;border-top:2px solid #8ea09c}
+.tower-skyline{position:absolute;z-index:-1;inset:auto 0 0;width:100%;height:65px;fill:#456367;opacity:.16}
+.pass .tower-skyline{fill:#b4c6bf;opacity:.14}
+.pass .tower-roof{background-image:radial-gradient(1px 1px at 9% 30%,#f6e5b8 90%,transparent),radial-gradient(1px 1px at 68% 17%,#cde4dd 90%,transparent),radial-gradient(1px 1px at 91% 40%,#e4e6be 90%,transparent)}
+.roof-status{position:absolute;top:12px;left:0;display:inline-flex;align-items:center;gap:6px;padding:4px 8px;border-radius:4px;background:#f9e2d8;color:#852e1b;font-size:11px;font-weight:700}
+.roof-status::before{content:"";width:6px;height:6px;border-radius:50%;background:currentColor}
+.skip .roof-status{background:#ffdc75;color:#59440b}
+.pass .roof-status{background:#d6e9d9;color:#244e44}
+.roof-structure{grid-column:2;position:relative;display:grid;justify-items:center;align-items:end;padding:0 0 4px;min-width:0}
+.roof-art{display:block;width:min(100%,280px);height:94px}
+.roof-art.frame{width:min(84%,210px);height:66px}
+.penthouse{position:relative;max-width:94%;margin-top:44px;padding:10px 16px 12px;border:2px solid #859a97;border-bottom:0;border-radius:4px 4px 0 0;background:#243b41;color:#ffe6a1;text-align:center;font:700 clamp(12px,2.5cqi,21px)/1.2 ui-monospace,Menlo,monospace;letter-spacing:.08em;overflow-wrap:anywhere;text-shadow:0 0 9px #ffc75966}
+.penthouse::before{content:"";position:absolute;left:14%;right:14%;top:-7px;height:5px;background:#788a88;border-top:2px solid #b9c3b2}
+.penthouse::after{content:"";position:absolute;bottom:3px;left:6px;right:6px;height:3px;background:repeating-linear-gradient(90deg,#ffdb7d 0 6px,transparent 6px 14px);filter:drop-shadow(0 0 3px #ffd966)}
+.tower-body{position:relative;display:grid;grid-template-columns:var(--shaft) minmax(0,1fr);column-gap:var(--rail-gap);align-items:stretch}
+.scaffolding{position:absolute;inset:0 -7px;width:auto;pointer-events:none;border-inline:2px solid #ad6935}
+.scaffolding::before,.scaffolding::after{content:"";position:absolute;inset-block:0;width:6px;background:repeating-linear-gradient(0deg,#ad6935 0 2px,transparent 2px 20px),repeating-linear-gradient(65deg,transparent 0 6px,#a46c45 6px 8px,transparent 8px 15px);border-inline:1px solid #a46c45}
+.scaffolding::before{left:0}.scaffolding::after{right:0}
+.elevator-shaft{min-width:0;padding:9px 6px 14px;border:2px solid #455c60;border-radius:4px 4px 0 0;
+  background:linear-gradient(90deg,transparent 23%,#ffffff30 23% 25%,transparent 25% 75%,#ffffff30 75% 77%,transparent 77%),repeating-linear-gradient(0deg,#344b50 0 33px,#41595c 33px 36px);color:#f0f5ee}
+.shaft-title{margin:0 0 10px;text-align:center;font-size:12px;line-height:1.5;word-break:keep-all}
+.shaft-title svg{display:block;margin:0 auto 3px;width:20px;height:16px;stroke:#d2dfce;fill:none;stroke-width:1.5}
+.flow-list{display:grid;gap:9px}
+.arch-node{position:relative;min-width:0;text-align:left;overflow-wrap:anywhere;transition:background .15s,border-color .15s,opacity .15s}
+.arch-node.flow{display:grid;gap:4px;padding:8px 6px;background:#2c4046;border:1px solid #8b9d99;border-radius:4px;color:#fff}
+.flow-name,.unit-rel,.floor-level{font-family:ui-monospace,Menlo,monospace}
+.flow-name{font-size:12px}.flow-count{color:#d4e0da;font-size:10px;font-weight:500}
+.flow.selected,.flow.neighbor{background:#e0f5e9;color:#143e40;border-color:#34827f;box-shadow:inset 3px 0 #16827e}
+.flow.selected .flow-count,.flow.neighbor .flow-count{color:#375e59}
+.flow.has-issue{border-color:#ef9d85}
+.tower-floors{min-width:0;align-self:start;border-inline:3px solid #708483;background:#bfcbc4}
+.tower-floor{background:#d5dfd8;border-bottom:5px solid #788985}
+.tower-floor.lobby{background:repeating-linear-gradient(115deg,#c9e3e3 0 24px,#d9ece9 25px 31px,#c9e3e3 32px 50px)}
+.tower-floor.basement{background:#cacbc1;border-bottom-color:#70766b}
+.floor-heading{margin:0;font-size:inherit}
+.group-toggle{width:100%;display:flex;align-items:center;gap:7px;padding:8px 9px;border:0;border-radius:0;background:#ffffff35;color:#293f40;text-align:left;font-size:13px;overflow-wrap:anywhere}
+.floor-level{flex:none;min-width:29px;border-radius:3px;padding:3px 4px;background:#42585b;color:white;text-align:center;font-size:12px}
+.floor-title{flex:1;min-width:0}
+.group-toggle::after{content:"";flex:none;width:6px;height:6px;border:solid currentColor;border-width:0 1.5px 1.5px 0;transform:translateY(-2px) rotate(45deg)}
+.group-toggle[aria-expanded=false]::after{transform:rotate(-45deg)}
+.group-count{flex:none;font-size:11px;font-weight:500;color:#455958}
+.stopped .group-toggle{background:#c2e7d9}.stopped .floor-level,.stop-badge{background:#176a66;color:white}
+.stop-badge,.arch-issue{padding:2px 5px;border-radius:3px;font-size:10px;font-weight:700}
+.arch-issue{align-self:start;justify-self:start;background:#9d3622;color:white}
+.floor-rooms{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(164px,100%),1fr));gap:16px 8px;padding:10px 9px 11px}
+.floor-rooms[hidden]{display:none}
+.room{display:flex;flex-direction:column;align-items:flex-start;gap:7px;padding:10px;border:1px solid #859792;border-radius:4px;color:#283b39;background:#fffdf3;box-shadow:0 2px 0 #61726b30}
+.room-title{font-size:14px;line-height:1.4;word-break:keep-all;overflow-wrap:anywhere}
+.room-meta,.room-windows{display:flex;align-items:center;flex-wrap:wrap;gap:5px}
+.unit-rel,.role-badge{font-size:11px;color:#52615b;font-weight:500}
+.role-badge{background:#e8ede6;padding:1px 5px;border-radius:3px}
+.room-windows{margin-top:auto}
+.rule-window{display:inline-flex;align-items:center;gap:4px;padding:3px 5px;border:2px solid #665d44;border-radius:2px;background:#ffd966;color:#473b20;font:700 11px/1.25 ui-monospace,Menlo,monospace;box-shadow:0 0 5px #ffcf5a80}
+.rule-window::before{content:"";width:8px;height:10px;border:1px solid currentColor;background:linear-gradient(90deg,transparent 43%,currentColor 43% 57%,transparent 57%),linear-gradient(transparent 43%,currentColor 43% 57%,transparent 57%)}
+.rule-window.fail{background:#352d2b;color:#ffb3a1;border-color:#a44c39;box-shadow:none}
+.rule-window.fail::before{background:linear-gradient(45deg,transparent 40%,currentColor 40% 58%,transparent 58%)}
+.room.selected,.room.neighbor{border-color:#187776;background-color:#fff6d6;box-shadow:inset 0 0 0 1px #187776,0 0 9px #ffe39177}
+.room.has-issue{border:3px solid transparent;background-image:linear-gradient(#fff4ec,#fff4ec),repeating-linear-gradient(135deg,#783727 0 5px,#ffd3a3 5px 10px);background-origin:border-box;background-clip:padding-box,border-box}
+.room.dimmed{opacity:.6}
+.arch-node:hover,.group-toggle:hover{filter:brightness(.96)}
+.arch-node:focus-visible,.group-toggle:focus-visible{outline:3px solid #096197;outline-offset:1px;z-index:2}
+.arch-empty{margin:0;padding:8px;font-size:12px;line-height:1.5;overflow-wrap:anywhere}
+.foundation{position:relative;display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;padding:8px 10px;border-top:2px solid #737e74;color:#f3f4ea;background:repeating-linear-gradient(130deg,#515d56 0 8px,#55615a 8px 10px);font-size:11px;font-weight:600}
+.foundation.has-issue{background:#663e34;border-top-color:#c27157}
+.foundation-crack{width:25px;height:100%;position:absolute;left:45%;top:0;pointer-events:none}
+.foundation .arch-issue{z-index:1}
+.arch-edges{position:absolute;inset:0;width:100%;height:100%;z-index:1;pointer-events:none}
+.arch-edge{fill:none;stroke:var(--route);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
+.route-end{fill:var(--route);stroke:#edf6eb;stroke-width:1}
+.tower-key{display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap;margin:0;padding:8px 10px;background:#f6f6ee;border-top:1px solid #bcc8bf;color:#495a51;font-size:11px}
+.tower-key span{display:inline-flex;align-items:center;gap:4px}
+.key-pane{width:10px;height:10px;border:1px solid #665d44;background:#ffd966}
+.key-pane.failed{border-color:#a44c39;background:linear-gradient(45deg,#352d2b 40%,#ffb3a1 40% 55%,#352d2b 55%)}
+@container(max-width:430px){.tower-site{--shaft:76px;--rail-gap:14px}.elevator-shaft{padding-inline:3px}.group-toggle{gap:4px;padding-inline:5px}.floor-rooms{padding-inline:5px}.floor-level{min-width:24px}.room{padding:7px}}
+@media(prefers-reduced-motion:reduce){.arch-map button{transition:none}}
 
 .drawer-box{margin-top:16px}
 .drawer-box h3{margin:0 0 8px;font-size:14px}
@@ -139,7 +191,7 @@ details.raw-log pre{white-space:pre-wrap;background:#f5efe6;padding:8px;border-r
 <div class="workspace">
   <section class="col">
     <div class="col-head">
-      <h2>아키텍처 지도</h2>
+      <h2>고층 빌딩 짓기</h2>
       <span style="font-size:12px;color:var(--muted)" id="snapBadge">저장 기록 0개</span>
     </div>
     <div class="col-body">
@@ -151,7 +203,7 @@ details.raw-log pre{white-space:pre-wrap;background:#f5efe6;padding:8px;border-r
       </div>
       <div class="gate-strip" id="gateStrip"></div>
       <div class="arch-controls">
-        <label class="search-field">지도 검색<input type="search" id="archSearch" placeholder="부품, 흐름, 역할, 그룹"></label>
+        <label class="search-field">빌딩 검색<input type="search" id="archSearch" placeholder="부품, 흐름, 역할, 그룹"></label>
         <label>점검 상태<select id="archStatus"><option value="">전체</option><option value="issues">문제만</option></select></label>
         <label>역할<select id="archRole"><option value="">전체</option></select></label>
         <button type="button" class="soft" id="archCollapse">모두 접기</button>
@@ -160,6 +212,11 @@ details.raw-log pre{white-space:pre-wrap;background:#f5efe6;padding:8px;border-r
       <div class="arch-map" id="archMap">
         <svg class="arch-edges" id="archEdges" aria-hidden="true"></svg>
         <div id="archContent"></div>
+        <div class="tower-key">
+          <span><i class="key-pane" aria-hidden="true"></i>금지 사항</span>
+          <span><i class="key-pane failed" aria-hidden="true"></i>실패한 금지 사항</span>
+          <span>엘리베이터를 누르면 연결된 방이 켜집니다.</span>
+        </div>
       </div>
 
       <div class="drawer-box">
@@ -349,9 +406,86 @@ const archEdges = document.getElementById('archEdges');
 const collapsedGroups = new Set();
 let activeMapId = '';
 
+function towerRoof(status, name){
+  let structure, label;
+  if(status === 'pass'){
+    label = '준공 완료';
+    structure = `<div class="penthouse">${esc(name.toUpperCase())} TOWER</div>`;
+  }else if(status === 'fail'){
+    label = '공사 중 · 점검 필요';
+    structure = `<svg class="roof-art crane" viewBox="0 0 280 94" aria-hidden="true">
+      <g fill="none" stroke="#5f5843" stroke-linejoin="round">
+        <path fill="#dfae55" stroke-width="2" d="M82 93V27h12v66zM28 24h202l-16 9H28z"/>
+        <path stroke-width="1.4" d="m82 31 12 12-12 12 12 12-12 12 12 13M34 24l12 9 12-9 12 9 12-9 12 9 12-9 12 9 12-9 12 9 12-9 12 9 12-9 12 9 12-9"/>
+        <path stroke-width="2" d="m35 24 53-17 119 17M88 7v17"/>
+        <path fill="#466367" d="M76 33h18v12H76z"/><path fill="#c5e4df" d="M78 35h8v6h-8z"/>
+        <path fill="#69756c" d="M27 27h15v13H27z"/><path d="M198 33v27m-1 0v3q0 6 5 2" stroke-width="2"/>
+        <path fill="#778681" d="M68 87h39v6H68z"/>
+      </g>
+      <g class="warning-beacon" fill="#d83425"><circle cx="88" cy="6" r="6" opacity=".18"/><circle cx="88" cy="6" r="3"/></g>
+    </svg>`;
+  }else{
+    label = '준공 직전 · 점검 대기';
+    structure = `<svg class="roof-art frame" viewBox="0 0 210 66" aria-hidden="true">
+      <g fill="none" stroke-linejoin="round"><path stroke="#899d9a" stroke-width="3" d="M23 64V19l17-10h149v45M40 9v45l-17 10m55-45L95 9v45m40-35 17-10v45m20 10 17-10"/>
+        <path stroke="#526e72" stroke-width="4" d="M23 64V19h149v45M78 64V19m57 45V19M23 42h149"/>
+        <path stroke="#708686" stroke-width="2" d="m23 63 55-44 57 44 37-44M23 19l55 44 57-44 37 44"/></g>
+    </svg>`;
+  }
+  return `<div class="tower-roof"><svg class="tower-skyline" viewBox="0 0 680 65" preserveAspectRatio="none" aria-hidden="true">
+    <path d="M0 65V42h18V27h21v24h13V34h12v-9h21v33h18V40h20v12h33V32h19v19h27v-9h25v23h219V46h20v12h12V35h24v16h19V28h8v-9h20v38h17V39h22v12h16V23h18v-9h11v9h8v30h18V38h19v27z"/></svg>
+    <span class="roof-status">${label}</span><div class="roof-structure">${structure}</div></div>`;
+}
+
+const lobbyRoles = new Set(['화면·입력','외부 연결','알림·자동화']);
+function towerFloors(units){
+  const lobby = {key:'lobby', level:'1F', title:'로비 · 출입구', kind:'lobby', units:[]};
+  const basement = {key:'basement', level:'B1', title:'지하 기반층', kind:'basement', units:[]};
+  const groups = new Map();
+  for(const unit of units){
+    if(unit.role === '저장소') basement.units.push(unit);
+    else if(unit.kind === 'doors' || lobbyRoles.has(unit.role)) lobby.units.push(unit);
+    else{
+      if(!groups.has(unit.group)) groups.set(unit.group, []);
+      groups.get(unit.group).push(unit);
+    }
+  }
+  const upper = Array.from(groups.keys()).sort((a,b)=>a.localeCompare(b,'ko')).map((group,i)=>({
+    key:'group:'+group, level:(i+2)+'F', title:group+'층', kind:'upper', units:groups.get(group)
+  }));
+  return upper.reverse().concat(lobby, basement);
+}
+
+function issueBadge(lines){
+  return lines.length ? `<span class="arch-issue" title="${esc(lines.join('\n'))}">문제 ${lines.length}건</span>` : '';
+}
+
+function roomCard(unit, check, activeFlow, stops){
+  const problems = check.unit_issues[unit.rel] || [];
+  const failures = check.failed_rules[unit.rel] || [];
+  const windows = unit.forbidden.map(rule=>{
+    const failed = failures.includes(rule.id.toUpperCase());
+    return `<span class="rule-window${failed?' fail':''}" title="${esc(rule.text)}">${esc(rule.id)}${failed?' 실패':''}</span>`;
+  }).join('');
+  const firstLine = unit.doing.trim().split(/[\r\n]/,1)[0];
+  const summary = firstLine.replace(/([.!?。！？])\s+.*$/, '$1') || unit.name;
+  const selected = activeMapId === unit.rel;
+  const state = selected ? 'selected' : stops.has(unit.rel) ? 'neighbor' : activeFlow ? 'dimmed' : '';
+  return `<button type="button" data-node="${esc(unit.rel)}" aria-pressed="${selected}" class="arch-node room ${state}${problems.length?' has-issue':''}">
+    <strong class="room-title">${esc(summary)}</strong>
+    <span class="room-meta"><span class="unit-rel">${esc(unit.rel)}</span><span class="role-badge">${esc(unit.role)}</span></span>
+    ${windows ? `<span class="room-windows">${windows}</span>` : ''}${issueBadge(problems)}</button>`;
+}
+
+function foundationBar(issues){
+  const crack = '<svg class="foundation-crack" viewBox="0 0 25 30" preserveAspectRatio="none" aria-hidden="true"><path d="m17 0-8 11 6 1-9 18" fill="none" stroke="#ff9d84" stroke-width="3"/></svg>';
+  return `<div class="foundation${issues.length?' has-issue':''}"><span>app 조립 기초</span>
+    ${issues.length ? crack + issueBadge(issues) : '<span>조립 문제 없음</span>'}</div>`;
+}
+
 function renderArchitecture(){
   if(!appState.data) return;
-  const {units, architecture, check} = appState.data;
+  const {units, architecture, check, project_name} = appState.data;
   const query = archSearch.value.trim().toLowerCase();
   const matches = text=>text.toLowerCase().includes(query);
   const issues = check.unit_issues;
@@ -370,60 +504,48 @@ function renderArchitecture(){
   const unitMatches = new Set(eligibleUnits.filter(unit=>
     [unit.rel,unit.role,unit.group,unit.doing].some(matches)
   ).map(unit=>unit.rel));
-  const visibleUnits = eligibleUnits.filter(unit=>unitMatches.has(unit.rel) || matchingFlowUnits.has(unit.rel));
+  const visibleIds = new Set(eligibleUnits.filter(unit=>unitMatches.has(unit.rel) || matchingFlowUnits.has(unit.rel)).map(unit=>unit.rel));
   const eligibleIds = new Set(eligibleUnits.map(unit=>unit.rel));
   const visibleFlows = architecture.flows.filter(flow=>
     flow.uses.some(rel=>unitMatches.has(rel)) || (matches(flow.id) &&
       (flow.uses.some(rel=>eligibleIds.has(rel)) || (!archRole.value && (!problemsOnly || flowIssues.get(flow.id).length))))
   );
-  const neighbors = new Set();
-  for(const edge of architecture.edges){
-    if(edge.from === activeMapId) neighbors.add(edge.to);
-    if(edge.to === activeMapId) neighbors.add(edge.from);
-  }
-  const nodeState = id=>id === activeMapId ? 'selected' : neighbors.has(id) ? 'neighbor' : '';
-  const nodeAttrs = id=>`data-node="${esc(id)}" aria-pressed="${id === activeMapId}"`;
-  const empty = text=>`<p class="arch-empty">${text}</p>`;
-  const issueBadge = lines=>lines.length ? `<span class="arch-issue" title="${esc(lines.join('\n'))}">문제 ${lines.length}건</span>` : '';
+  const activeFlow = visibleFlows.find(flow=>flow.id === activeMapId);
+  const stops = new Set(activeFlow?.uses || []);
   const flowNodes = visibleFlows.map(flow=>{
+    const selected = flow.id === activeMapId;
+    const state = selected ? 'selected' : flow.uses.includes(activeMapId) ? 'neighbor' : '';
     const problems = flowIssues.get(flow.id);
-    return `<button type="button" class="arch-node flow ${nodeState(flow.id)} ${problems.length?'has-issue':''}" ${nodeAttrs(flow.id)} title="${esc(flow.id)}">
-      <span class="arch-name">${esc(flow.id.slice('app/src/'.length))}</span><span class="arch-doing">연결 부품 ${flow.uses.length}개</span>${issueBadge(problems)}</button>`;
+    return `<button type="button" class="arch-node flow ${state}${problems.length?' has-issue':''}" data-node="${esc(flow.id)}"
+      aria-pressed="${selected}" title="${esc(flow.id)}"><span class="flow-name">${esc(flow.id.replace(/^app\/src\//,''))}</span>
+      <span class="flow-count">연결 부품 ${flow.uses.length}개</span>${issueBadge(problems)}</button>`;
   }).join('');
 
-  const groups = new Map();
-  for(const unit of visibleUnits){
-    if(!groups.has(unit.group)) groups.set(unit.group, new Map());
-    const roles = groups.get(unit.group);
-    if(!roles.has(unit.role)) roles.set(unit.role, []);
-    roles.get(unit.role).push(unit);
-  }
-  function unitNode(unit){
-    const problems = issues[unit.rel] || [];
-    const failures = check.failed_rules[unit.rel] || [];
-    const pills = unit.forbidden.map(rule=>{
-      const failed = failures.includes(rule.id.toUpperCase());
-      return `<span class="arch-rule ${failed?'fail':''}" title="${esc(rule.text)}">${esc(rule.id)}${failed?' 실패':''}</span>`;
-    }).join('');
-    return `<button type="button" class="arch-node ${nodeState(unit.rel)} ${problems.length?'has-issue':''}" ${nodeAttrs(unit.rel)}>
-      <span class="arch-name">${esc(unit.rel)}</span><span class="arch-doing">${esc(unit.doing)}</span>
-      <span class="arch-rules">${pills}${issueBadge(problems)}</span></button>`;
-  }
-  const zones = Array.from(groups, ([group, roles])=>{
-    const collapsed = collapsedGroups.has(group);
-    const count = Array.from(roles.values()).reduce((n, members)=>n+members.length, 0);
-    const lanes = collapsed ? '' : Array.from(roles, ([role, members])=>`<div class="arch-role"><h4>${esc(role)}</h4>
-      <div class="arch-nodes">${members.map(unitNode).join('')}</div></div>`).join('');
-    return `<section class="arch-group"><button type="button" class="group-toggle" data-group="${esc(group)}" aria-expanded="${!collapsed}">${esc(group)} <span class="group-count">${count}개</span></button>${lanes}</section>`;
+  // 층 번호는 전체 부품으로 정하고 필터는 각 층 안의 방에만 적용한다.
+  const filtered = query || archRole.value || problemsOnly;
+  const showFoundation = !archRole.value && (!problemsOnly || appIssues.length) && matches('app 조립 기초 지하 기반층');
+  const floors = towerFloors(units).map(floor=>{
+    const rooms = floor.units.filter(unit=>visibleIds.has(unit.rel));
+    const basement = floor.kind === 'basement';
+    if(!rooms.length && filtered && !(basement && showFoundation)) return '';
+    const stopped = rooms.some(unit=>stops.has(unit.rel));
+    const collapsed = collapsedGroups.has(floor.key);
+    const empty = basement && !floor.units.length ? '저장소 부품이 없습니다.' : '표시할 부품이 없습니다.';
+    return `<section class="tower-floor ${floor.kind}${stopped?' stopped':''}"><h3 class="floor-heading">
+      <button type="button" class="group-toggle" data-group="${esc(floor.key)}" aria-expanded="${!collapsed}">
+        <span class="floor-level">${esc(floor.level)}</span><span class="floor-title">${esc(floor.title)}</span>
+        ${stopped?'<span class="stop-badge">정차</span>':''}<span class="group-count">${rooms.length}개</span></button></h3>
+      <div class="floor-rooms"${collapsed?' hidden':''}>${rooms.map(unit=>roomCard(unit,check,activeFlow,stops)).join('') || `<p class="arch-empty">${empty}</p>`}</div>
+      ${basement ? foundationBar(appIssues) : ''}</section>`;
   }).join('');
 
-  // 키보드로 선택하거나 접었을 때 새로 그린 같은 단추에 초점을 유지한다.
   const focused = archContent.contains(document.activeElement) ? document.activeElement.dataset : null;
-  const gutterWidth = Math.min(92, 24 + 5 * visibleFlows.length);
-  archContent.parentElement.style.setProperty('--arch-gutter', gutterWidth + 'px');
-  archContent.innerHTML = `<h3>조립 흐름 (app) ${issueBadge(appIssues)}</h3>
-    <div class="arch-nodes">${flowNodes || empty('표시할 조립 파일이 없습니다.')}</div>
-    <h3 class="zones-title">역할별 구역</h3>${zones || empty('표시할 부품이 없습니다.')}`;
+  const status = check.status === 'pass' || check.status === 'fail' ? check.status : 'skip';
+  archContent.innerHTML = `<div class="tower-site ${status}">${towerRoof(status,project_name)}
+    <div class="tower-body">${status === 'fail'?'<div class="scaffolding" aria-hidden="true"></div>':''}
+      <section class="elevator-shaft"><h3 class="shaft-title"><svg viewBox="0 0 20 16" aria-hidden="true"><path d="M5 14V2L1 6m4-4 4 4m6-4v12l-4-4m4 4 4-4"/></svg>엘리베이터 샤프트</h3>
+        <div class="flow-list">${flowNodes || '<p class="arch-empty">표시할 흐름이 없습니다.</p>'}</div></section>
+      <div class="tower-floors">${floors || '<p class="arch-empty">표시할 부품이 없습니다.</p>'}</div></div></div>`;
   if(focused){
     Array.from(archContent.querySelectorAll('button')).find(button=>
       focused.node ? button.dataset.node === focused.node : button.dataset.group === focused.group
@@ -436,29 +558,25 @@ function drawArchitectureEdges(){
   if(!appState.data) return;
   const origin = archEdges.getBoundingClientRect();
   const nodes = new Map();
-  archContent.querySelectorAll('[data-node]').forEach(node=>nodes.set(node.dataset.node, node.getBoundingClientRect()));
-  const lanes = new Map();
-  for(const flow of appState.data.architecture.flows){
-    if(nodes.has(flow.id)) lanes.set(flow.id, lanes.size);
+  for(const node of archContent.querySelectorAll('.flow, .floor-rooms:not([hidden]) .room')){
+    nodes.set(node.dataset.node, node.getBoundingClientRect());
   }
-  const gutterWidth = archContent.getBoundingClientRect().left - origin.left;
-  const colors = ['#827663','#748da3','#89836a','#998099','#688e82'];
-  const paths = [], selectedPaths = [];
-  for(const {from,to} of appState.data.architecture.edges){
-    const flow = nodes.get(from), unit = nodes.get(to);
-    if(!flow || !unit) continue;
-    const x1 = flow.left + flow.width/2 - origin.left, y1 = flow.bottom - origin.top;
-    const lane = (lanes.get(from) + 1) / (lanes.size + 1);
-    const x2 = unit.left + unit.width*(0.3 + 0.4*lane) - origin.left, y2 = unit.top - origin.top;
-    const selected = activeMapId === from || activeMapId === to;
-    const gutter = 4 + (gutterWidth - 8)*lane;
-    const sourceRail = y1 + 3 + 16*lane, targetRail = y2 - 3 - 10*lane;
-    const path = `M ${x1} ${y1} V ${sourceRail} H ${gutter} V ${targetRail} H ${x2} V ${y2}`;
-    const color = colors[lanes.get(from) % colors.length];
-    const target = selected ? selectedPaths : paths;
-    target.push(`<path class="arch-edge${selected?' active':''}" style="--wire:${color}" data-from="${esc(from)}" data-to="${esc(to)}" d="${path}"/>`);
-  }
-  archEdges.innerHTML = paths.concat(selectedPaths).join('');
+  const edges = appState.data.architecture.edges.filter(({from,to})=>
+    (from === activeMapId || to === activeMapId) && nodes.has(from) && nodes.has(to)
+  );
+  const sources = [...new Set(edges.map(edge=>edge.from))];
+  // 세로선은 샤프트 옆 통로로, 가로선은 각 방 바로 위의 빈 공간으로 지나간다.
+  const shaftRight = archContent.querySelector('.elevator-shaft').getBoundingClientRect().right - origin.left;
+  const floorLeft = archContent.querySelector('.tower-floors').getBoundingClientRect().left - origin.left;
+  archEdges.innerHTML = edges.map(({from,to})=>{
+    const flow = nodes.get(from), room = nodes.get(to);
+    const lane = (sources.indexOf(from)+1)/(sources.length+1);
+    const x1 = flow.right - origin.left, y1 = flow.top + flow.height/2 - origin.top;
+    const rail = shaftRight + (floorLeft-shaftRight)*lane;
+    const x2 = room.left + room.width*(.25+.5*lane) - origin.left, y2 = room.top - origin.top;
+    const d = `M ${x1} ${y1} H ${rail} V ${y2-3-5*lane} H ${x2} V ${y2}`;
+    return `<path class="arch-edge" data-from="${esc(from)}" data-to="${esc(to)}" d="${d}"/><circle class="route-end" cx="${x2}" cy="${y2}" r="3"/>`;
+  }).join('');
 }
 if(typeof ResizeObserver === 'function') new ResizeObserver(drawArchitectureEdges).observe(archContent);
 else window.addEventListener('resize', drawArchitectureEdges);
@@ -483,14 +601,19 @@ archContent.addEventListener('click', event=>{
   }
   const id = button.dataset.node;
   const flow = appState.data.architecture.flows.find(flow=>flow.id === id);
-  if(flow) selectFlow(flow);
-  else selectUnit(id);
+  if(flow){
+    const stops = new Set(flow.uses);
+    for(const floor of towerFloors(appState.data.units)){
+      if(floor.units.some(unit=>stops.has(unit.rel))) collapsedGroups.delete(floor.key);
+    }
+    selectFlow(flow);
+  }else selectUnit(id);
   switchTab('card');
 });
 archSearch.oninput = renderArchitecture;
 archStatus.onchange = archRole.onchange = renderArchitecture;
 document.getElementById('archCollapse').onclick = ()=>{
-  for(const unit of appState.data?.units || []) collapsedGroups.add(unit.group);
+  for(const floor of towerFloors(appState.data?.units || [])) collapsedGroups.add(floor.key);
   renderArchitecture();
 };
 document.getElementById('archExpand').onclick = ()=>{
