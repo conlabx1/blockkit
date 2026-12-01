@@ -1,9 +1,10 @@
 use crate::{catalog, harness, project, snapshot, ui};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::fs;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -13,21 +14,143 @@ const MAX_HEADER_BYTES: u64 = 64 * 1024;
 const MAX_HEADER_LINES: usize = 100;
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
 
-type CheckCache = Option<(String, project::CheckResult)>;
+type CheckCache = Option<(PathBuf, String, project::CheckResult)>;
+
+#[derive(Default)]
+struct ContextState {
+    current_root: Option<PathBuf>,
+    check_cache: CheckCache,
+    saved_projects: Vec<PathBuf>,
+}
 
 #[derive(Default)]
 pub struct AppContext {
-    check_cache: Mutex<CheckCache>,
+    state: Mutex<ContextState>,
+    registry_path: Option<PathBuf>,
 }
 
-fn checked_state(root: &Path, cache: &mut CheckCache, force_check: Option<bool>) -> Value {
+fn is_regular_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_file())
+}
+
+fn is_regular_dir(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_dir())
+}
+
+fn is_valid_blockkit_project(dir: &Path) -> bool {
+    is_regular_dir(dir)
+        && is_regular_file(&dir.join("check"))
+        && is_regular_dir(&dir.join("tools/check"))
+        && is_regular_file(&dir.join("Cargo.toml"))
+        && is_regular_dir(&dir.join("app"))
+}
+
+fn resolve_project_path(raw: &str) -> Result<PathBuf, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("프로젝트 폴더 경로를 입력해 주세요.".into());
+    }
+    let expanded = if trimmed == "~" {
+        std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .ok_or_else(|| "홈 폴더를 찾지 못했습니다.".to_string())?
+    } else if let Some(rest) = trimmed.strip_prefix("~/") {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .ok_or_else(|| "홈 폴더를 찾지 못했습니다.".to_string())?;
+        home.join(rest)
+    } else {
+        PathBuf::from(trimmed)
+    };
+    let canon = fs::canonicalize(&expanded)
+        .map_err(|_| format!("폴더를 찾을 수 없습니다: {trimmed}"))?;
+    if !is_valid_blockkit_project(&canon) {
+        return Err("유효한 blockkit 프로젝트 폴더가 아닙니다 (check, tools/check, Cargo.toml, app 필요).".into());
+    }
+    Ok(canon)
+}
+
+fn canonical_root(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn discover_projects(active_root: &Path, saved: &[PathBuf]) -> Vec<Value> {
+    let active_canon = fs::canonicalize(active_root).unwrap_or_else(|_| active_root.to_path_buf());
+    let mut paths = BTreeSet::new();
+    paths.insert(active_canon.clone());
+    if let Some(parent) = active_canon.parent()
+        && let Ok(entries) = fs::read_dir(parent)
+    {
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            if name.to_string_lossy().starts_with('.') {
+                continue;
+            }
+            let path = entry.path();
+            if is_valid_blockkit_project(&path) {
+                paths.insert(fs::canonicalize(&path).unwrap_or(path));
+            }
+        }
+    }
+    for path in saved {
+        if is_valid_blockkit_project(path) {
+            paths.insert(fs::canonicalize(path).unwrap_or_else(|_| path.clone()));
+        }
+    }
+    let mut items: Vec<(String, String, bool)> = paths
+        .into_iter()
+        .map(|path| {
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("blockkit")
+                .to_string();
+            let active = path == active_canon;
+            (name, path.display().to_string(), active)
+        })
+        .collect();
+    items.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    items
+        .into_iter()
+        .map(|(name, path, active)| json!({ "name": name, "path": path, "active": active }))
+        .collect()
+}
+
+fn save_registry(registry_path: Option<&Path>, saved: &[PathBuf]) {
+    let Some(path) = registry_path else {
+        return;
+    };
+    let Some(parent) = path.parent() else {
+        return;
+    };
+    if fs::create_dir_all(parent).is_err() {
+        return;
+    }
+    let list: Vec<String> = saved.iter().map(|p| p.display().to_string()).collect();
+    let Ok(bytes) = serde_json::to_vec_pretty(&list) else {
+        return;
+    };
+    let tmp = parent.join(format!(".projects-{}.tmp", std::process::id()));
+    if fs::write(&tmp, bytes).is_ok() {
+        let _ = fs::rename(&tmp, path);
+    }
+    let _ = fs::remove_file(&tmp);
+}
+
+fn checked_state(
+    root: &Path,
+    cache: &mut CheckCache,
+    saved: &[PathBuf],
+    force_check: Option<bool>,
+) -> Value {
     let (before, inputs) = project::watch_fingerprints(root);
-    let (fingerprint, check) = match cache {
-        Some(entry) if force_check.is_none() && entry.0 == before => entry,
+    let (_, fingerprint, check) = match cache {
+        Some(entry) if force_check.is_none() && entry.0 == root && entry.1 == before => entry,
         _ => {
-            let check = project::run_check(root, force_check.unwrap_or(true));
+            let check = project::run_check(root, force_check.unwrap_or(false));
             let (after, new_inputs) = project::watch_fingerprints(root);
-            cache.insert((if inputs == new_inputs { after } else { before }, check))
+            let fp = if inputs == new_inputs { after } else { before };
+            cache.insert((root.to_path_buf(), fp, check))
         }
     };
     let units = project::scan_units(root);
@@ -44,6 +167,8 @@ fn checked_state(root: &Path, cache: &mut CheckCache, force_check: Option<bool>)
     json!({
         "fingerprint": fingerprint,
         "project_name": project_name,
+        "project_root": canonical_root(root).display().to_string(),
+        "projects": discover_projects(root, saved),
         "architecture": project::scan_architecture(root, &units),
         "units": units.iter().map(project::unit_to_json).collect::<Vec<_>>(),
         "check": project::check_to_json(check),
@@ -60,6 +185,7 @@ fn send_response(stream: &mut impl Write, status: u16, content_type: &str, body:
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        409 => "Conflict",
         413 => "Payload Too Large",
         415 => "Unsupported Media Type",
         503 => "Service Unavailable",
@@ -249,16 +375,62 @@ pub fn startup_recovery(root: &Path) -> Result<(), String> {
 }
 
 impl AppContext {
+    pub fn with_registry(registry_path: Option<PathBuf>) -> Self {
+        let saved_projects = registry_path
+            .as_deref()
+            .and_then(|path| fs::read_to_string(path).ok())
+            .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+            .map(|list| {
+                list.into_iter()
+                    .filter_map(|item| resolve_project_path(&item).ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self {
+            state: Mutex::new(ContextState {
+                saved_projects,
+                ..ContextState::default()
+            }),
+            registry_path,
+        }
+    }
+
+    fn active_root(&self, fallback: &Path) -> Result<PathBuf, HttpError> {
+        let state = self.state.lock()
+            .map_err(|_| (500, "프로젝트의 쓰기 잠금을 얻지 못했습니다.".to_string()))?;
+        Ok(state.current_root.clone().unwrap_or_else(|| fallback.to_path_buf()))
+    }
+
     fn with_project(
         &self,
-        root: &Path,
-        action: impl FnOnce(&mut CheckCache) -> Result<Value, HttpError>,
+        fallback_root: &Path,
+        action: impl FnOnce(&Path, &mut CheckCache, &[PathBuf]) -> Result<Value, HttpError>,
     ) -> Result<Value, HttpError> {
-        let mut cache = self.check_cache.lock()
+        let mut state = self.state.lock()
             .map_err(|_| (500, "프로젝트의 쓰기 잠금을 얻지 못했습니다.".to_string()))?;
-        let _file_lock = project_file_lock(root)?;
-        recover_project(root).map_err(|e| (500, e))?;
-        action(&mut cache)
+        let active_root = state.current_root.clone().unwrap_or_else(|| fallback_root.to_path_buf());
+        let _file_lock = project_file_lock(&active_root)?;
+        recover_project(&active_root).map_err(|e| (500, e))?;
+        let ContextState { check_cache, saved_projects, .. } = &mut *state;
+        action(&active_root, check_cache, saved_projects)
+    }
+
+    fn switch_project(&self, raw_path: &str) -> Result<Value, HttpError> {
+        let target = resolve_project_path(raw_path).map_err(|e| (400, e))?;
+        let mut state = self.state.lock()
+            .map_err(|_| (500, "프로젝트의 쓰기 잠금을 얻지 못했습니다.".to_string()))?;
+        let _file_lock = project_file_lock(&target)?;
+        recover_project(&target).map_err(|e| (500, e))?;
+        state.current_root = Some(target.clone());
+        if !state.saved_projects.iter().any(|p| p == &target) {
+            state.saved_projects.push(target.clone());
+            save_registry(self.registry_path.as_deref(), &state.saved_projects);
+        }
+        let ContextState { check_cache, saved_projects, .. } = &mut *state;
+        Ok(json!({
+            "ok": true,
+            "state": checked_state(&target, check_cache, saved_projects, Some(false)),
+        }))
     }
 }
 
@@ -295,16 +467,31 @@ pub fn handle_http<S: Read + Write>(
         ("GET", "/") => {
             return send_response(&mut stream, 200, "text/html; charset=utf-8", ui::HTML.as_bytes());
         }
-        ("GET", "/api/state") => context.with_project(root, |cache| {
-            Ok(json!({ "ok": true, "state": checked_state(root, cache, None) }))
+        ("GET", "/api/state") => context.with_project(root, |active_root, cache, saved| {
+            Ok(json!({ "ok": true, "state": checked_state(active_root, cache, saved, None) }))
         }),
-        ("GET", "/api/watch") => Ok(json!({
-            "ok": true, "fingerprint": project::watch_fingerprint(root)
-        })),
+        ("GET", "/api/watch") => {
+            context.active_root(root).map(|active_root| {
+                json!({
+                    "ok": true,
+                    "fingerprint": project::watch_fingerprint(&active_root),
+                    "project_root": canonical_root(&active_root).display().to_string(),
+                })
+            })
+        }
+        ("POST", "/api/project/switch") => {
+            parse_json_body(&body)
+                .map_err(|e| (400, e))
+                .and_then(|payload| {
+                    context.switch_project(payload["path"].as_str().unwrap_or_default())
+                })
+        }
         ("POST", "/api/check" | "/api/run" | "/api/card/save" | "/api/catalog/add"
             | "/api/unit/create" | "/api/unit/remove" | "/api/harness/setup" | "/api/undo") => {
             parse_json_body(&body).map_err(|e| (400, e)).and_then(|payload| {
-                context.with_project(root, |cache| handle_project_action(root, &path, &payload, cache))
+                context.with_project(root, |active_root, cache, saved| {
+                    handle_project_action(active_root, &path, &payload, cache, saved)
+                })
             })
         }
         ("GET" | "POST", _) => Err((404, "찾을 수 없는 경로입니다.".into())),
@@ -317,15 +504,22 @@ pub fn handle_http<S: Read + Write>(
 }
 
 fn handle_project_action(
-    root: &Path, path: &str, payload: &Value, cache: &mut CheckCache,
+    root: &Path, path: &str, payload: &Value, cache: &mut CheckCache, saved: &[PathBuf],
 ) -> Result<Value, HttpError> {
+    if let Some(expected) = payload["project_root"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+        let active = canonical_root(root);
+        let expected_path = fs::canonicalize(expected).unwrap_or_else(|_| PathBuf::from(expected));
+        if expected_path != active {
+            return Err((409, "다른 탭에서 프로젝트가 변경되었습니다. 화면을 새로고침한 뒤 다시 시도해 주세요.".into()));
+        }
+    }
     let save = |label| snapshot::create(root, label).map_err(|e| (500, e));
     let text = |field: &str| payload[field].as_str().unwrap_or_default();
     let mut response = json!({ "ok": true });
-    let mut offline = true;
+    let mut offline = false;
     match path {
         "/api/check" => {
-            offline = payload["offline"].as_bool().unwrap_or(true);
+            offline = payload["offline"].as_bool().unwrap_or(false);
         }
         "/api/run" => {
             let args: Vec<String> = payload["args"]
@@ -409,7 +603,7 @@ fn handle_project_action(
         }
         _ => return Err((404, "찾을 수 없는 경로입니다.".into())),
     }
-    response["state"] = checked_state(root, cache, Some(offline));
+    response["state"] = checked_state(root, cache, saved, Some(offline));
     Ok(response)
 }
 

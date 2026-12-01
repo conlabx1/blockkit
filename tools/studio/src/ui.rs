@@ -121,10 +121,9 @@ button:disabled{opacity:.55;cursor:not-allowed}
 .arch-node:hover,.group-toggle:hover{filter:brightness(.96)}
 .arch-node:focus-visible,.group-toggle:focus-visible{outline:3px solid #096197;outline-offset:1px;z-index:2}
 .arch-empty{margin:0;padding:8px;font-size:12px;line-height:1.5;overflow-wrap:anywhere}
-.foundation{position:relative;display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;padding:8px 10px;border-top:2px solid #737e74;color:#f3f4ea;background:repeating-linear-gradient(130deg,#515d56 0 8px,#55615a 8px 10px);font-size:11px;font-weight:600}
-.foundation.has-issue{background:#663e34;border-top-color:#c27157}
-.foundation-crack{width:25px;height:100%;position:absolute;left:45%;top:0;pointer-events:none}
-.foundation .arch-issue{z-index:1}
+.room.frame-card{background:#eef2ef;border:1px solid #687b76}
+.frame-badge{padding:2px 6px;border-radius:3px;font-size:11px;font-weight:700;background:#d6e9d9;color:#244e44}
+.frame-badge.warn{background:#ffdc75;color:#59440b}
 .arch-edges{position:absolute;inset:0;width:100%;height:100%;z-index:1;pointer-events:none}
 .arch-edge{fill:none;stroke:var(--route);stroke-width:2;stroke-linejoin:round;stroke-linecap:round}
 .route-end{fill:var(--route);stroke:#edf6eb;stroke-width:1}
@@ -166,6 +165,10 @@ textarea.editor{min-height:66px;resize:vertical}
 #scenarioList{margin-top:10px;font-size:13px}
 #copyDialog{width:min(520px,94vw);border:1px solid var(--line);border-radius:12px;background:var(--panel)}
 #copyDialog textarea{height:220px}
+.project-switcher{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.project-switcher select{width:auto;max-width:220px;padding:4px 8px;font-size:12.5px;border-radius:99px;background:#efe5d6;border:1px solid var(--line);font-weight:700}
+.project-switcher button{padding:4px 9px;font-size:12px}
+#projectDialog{width:min(480px,94vw);border:1px solid var(--line);border-radius:12px;background:var(--panel)}
 .run-out{margin-top:10px;padding:10px;border-radius:8px;background:#27221e;color:#f5efe6;font-family:ui-monospace,Menlo,monospace;font-size:12.5px;white-space:pre-wrap;min-height:90px}
 details.raw-log{margin-top:12px;font-size:12px;color:var(--muted)}
 details.raw-log pre{white-space:pre-wrap;background:#f5efe6;padding:8px;border-radius:8px;border:1px solid var(--line);max-height:180px;overflow:auto}
@@ -177,7 +180,10 @@ details.raw-log pre{white-space:pre-wrap;background:#f5efe6;padding:8px;border-r
 <header>
   <div class="brand">
     <h1>Blockkit 공방</h1>
-    <span class="badge" id="projectBadge">불러오는 중...</span>
+    <div class="project-switcher">
+      <select id="projectSelect" aria-label="프로젝트 전환"></select>
+      <button type="button" class="soft" id="btnAddProject">+ 다른 폴더</button>
+    </div>
   </div>
   <div class="toolbar">
     <button type="button" class="ghost" id="btnWatch" aria-pressed="true">실시간 감시 켜짐</button>
@@ -212,6 +218,8 @@ details.raw-log pre{white-space:pre-wrap;background:#f5efe6;padding:8px;border-r
         <svg class="arch-edges" id="archEdges" aria-hidden="true"></svg>
         <div id="archContent"></div>
         <div class="tower-key">
+          <span>B1 앱 프레임 · 기반</span>
+          <span>1F 로비 · 2F+ 기능층</span>
           <span><i class="key-pane" aria-hidden="true"></i>금지 사항</span>
           <span><i class="key-pane failed" aria-hidden="true"></i>실패한 금지 사항</span>
           <span>엘리베이터를 누르면 연결된 방이 켜집니다.</span>
@@ -336,6 +344,17 @@ details.raw-log pre{white-space:pre-wrap;background:#f5efe6;padding:8px;border-r
   <textarea class="editor" id="copyText" readonly></textarea>
   <form method="dialog"><button class="soft">닫기</button></form>
 </dialog>
+<dialog id="projectDialog">
+  <form id="projectDialogForm">
+    <h3 style="margin:0 0 8px;font-size:15px">다른 blockkit 프로젝트 열기</h3>
+    <label class="field" for="projectPathInput">프로젝트 폴더 경로</label>
+    <input type="text" id="projectPathInput" placeholder="~/Desktop/.../my-blockkit-app" required>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:12px">
+      <button type="button" class="soft" id="btnCloseProjectDialog">닫기</button>
+      <button type="submit" class="primary">열기</button>
+    </div>
+  </form>
+</dialog>
 <div class="toast" id="toast" role="status"></div>
 
 <script>
@@ -351,18 +370,45 @@ const volatileDraftNotice = '초안을 이 창에서만 보관 중입니다. 창
 function esc(s){return String(s||'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 function toast(msg){const el=document.getElementById('toast');el.textContent=msg;el.style.display='block';clearTimeout(window._tt);window._tt=setTimeout(()=>el.style.display='none',2800)}
 
+let runGeneration = 0;
+
+function projectId(){
+  return appState.data?.project_root || appState.data?.project_name || 'default';
+}
+
 async function api(path, body){
-  const opt = body === undefined ? {method:'GET'} : {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)};
+  const payload = body !== undefined && path !== '/api/project/switch' && appState.data?.project_root && body.project_root === undefined
+    ? {...body, project_root: appState.data.project_root}
+    : body;
+  const opt = payload === undefined ? {method:'GET'} : {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)};
   const res = await fetch(path, opt);
   const json = await res.json();
+  if(res.status === 409){
+    api('/api/state').then(latest=>renderState(latest.state)).catch(()=>{});
+  }
   if(!res.ok || !json.ok){
     throw new Error(json.error || '요청 처리에 실패했습니다.');
   }
   return json;
 }
 
+function renderProjectSelect(projects, currentRoot, fallbackName){
+  const select = document.getElementById('projectSelect');
+  const list = Array.isArray(projects) && projects.length ? projects : [{name:fallbackName||'blockkit', path:currentRoot||'', active:true}];
+  const counts = new Map();
+  for(const item of list) counts.set(item.name, (counts.get(item.name) || 0) + 1);
+  select.innerHTML = list.map(item=>{
+    const parts = (item.path || '').split('/').filter(Boolean);
+    const parent = parts.length > 1 ? parts[parts.length - 2] : '';
+    const label = counts.get(item.name) > 1 && parent ? `${parent}/${item.name}` : item.name;
+    return `<option value="${esc(item.path)}" title="${esc(item.path)}"${item.active?' selected':''}>${esc(label)}</option>`;
+  }).join('');
+  const active = list.find(item=>item.active) || list[0];
+  if(active) select.value = active.path;
+}
+
 function renderState(data){
-  const projectChanged = appState.data?.project_name !== data.project_name;
+  const projectChanged = appState.data?.project_root !== data.project_root || appState.data?.project_name !== data.project_name;
   if(projectChanged){
     activeMapId = '';
     collapsedGroups.clear();
@@ -371,6 +417,8 @@ function renderState(data){
     archRole.value = '';
     appState.selectedRel = '';
     appState.cardDirty = false;
+    runGeneration++;
+    document.getElementById('runOut').textContent = '아직 실행하지 않았습니다.';
   }
   appState.data = data;
   if(projectChanged) restoreNewUnitDraft();
@@ -378,7 +426,7 @@ function renderState(data){
   const roles = [...new Set(data.units.map(unit=>unit.role))];
   archRole.innerHTML = '<option value="">전체</option>' + roles.map(role=>`<option>${esc(role)}</option>`).join('');
   archRole.value = roles.includes(previousRole) ? previousRole : '';
-  document.getElementById('projectBadge').textContent = data.project_name || 'blockkit';
+  renderProjectSelect(data.projects, data.project_root, data.project_name);
   document.getElementById('snapBadge').textContent = '저장 기록 ' + (data.snapshots||[]).length + '개';
   const chk = data.check || {};
   const banner = document.getElementById('statusBanner');
@@ -440,7 +488,7 @@ function towerRoof(status, name){
 const lobbyRoles = new Set(['화면·입력','외부 연결','알림·자동화']);
 function towerFloors(units){
   const lobby = {key:'lobby', level:'1F', title:'로비 · 출입구', kind:'lobby', units:[]};
-  const basement = {key:'basement', level:'B1', title:'지하 기반층', kind:'basement', units:[]};
+  const basement = {key:'basement', level:'B1', title:'지하 기반층 · 앱 프레임', kind:'basement', units:[]};
   const groups = new Map();
   for(const unit of units){
     if(unit.role === '저장소') basement.units.push(unit);
@@ -452,7 +500,7 @@ function towerFloors(units){
     }
   }
   const upper = Array.from(groups.keys()).sort((a,b)=>a.localeCompare(b,'ko')).map((group,i)=>({
-    key:'group:'+group, level:(i+2)+'F', title:group+'층', kind:'upper', units:groups.get(group)
+    key:'group:'+group, level:(i+2)+'F', title:group+' 기능층', kind:'upper', units:groups.get(group)
   }));
   return upper.reverse().concat(lobby, basement);
 }
@@ -478,10 +526,32 @@ function roomCard(unit, check, activeFlow, stops){
     ${windows ? `<span class="room-windows">${windows}</span>` : ''}${issueBadge(problems)}</button>`;
 }
 
-function foundationBar(issues){
-  const crack = '<svg class="foundation-crack" viewBox="0 0 25 30" preserveAspectRatio="none" aria-hidden="true"><path d="m17 0-8 11 6 1-9 18" fill="none" stroke="#ff9d84" stroke-width="3"/></svg>';
-  return `<div class="foundation${issues.length?' has-issue':''}"><span>app 조립 기초</span>
-    ${issues.length ? crack + issueBadge(issues) : '<span>조립 문제 없음</span>'}</div>`;
+function frameCards(architecture, check, appIssues, problemsOnly, archRoleValue, matches){
+  if(archRoleValue) return [];
+  const cards = [];
+  if((!problemsOnly || appIssues.length > 0) && matches('app 조립 프레임 main.rs 지하 기반층 b1')){
+    const badge = appIssues.length ? issueBadge(appIssues) : '<span class="frame-badge">조립 정상</span>';
+    cards.push(`<button type="button" data-frame="app" class="arch-node room frame-card${appIssues.length?' has-issue':''}">
+      <strong class="room-title">app 조립 프레임</strong>
+      <span class="room-meta"><span class="unit-rel">app/src/main.rs</span><span class="role-badge">흐름 ${architecture.flows.length}개</span></span>
+      ${badge}</button>`);
+  }
+  const gates = check.gates || [];
+  const okCount = gates.filter(g=>g.status === 'ok').length;
+  const failCount = gates.filter(g=>g.status === 'fail').length;
+  const skipCount = gates.filter(g=>g.status !== 'ok' && g.status !== 'fail').length;
+  if((!problemsOnly || failCount > 0) && matches('안전 틀 점검 관문 tools/check 지하 기반층 b1')){
+    const statusBadge = failCount
+      ? `<span class="arch-issue">실패 ${failCount}건</span>`
+      : skipCount
+        ? `<span class="frame-badge warn">대기 ${skipCount}건</span>`
+        : '<span class="frame-badge">전체 통과</span>';
+    cards.push(`<button type="button" data-frame="check" class="arch-node room frame-card${failCount?' has-issue':''}">
+      <strong class="room-title">안전 틀 · 점검 관문</strong>
+      <span class="room-meta"><span class="unit-rel">tools/check</span><span class="role-badge">관문 ${okCount}/${gates.length}</span></span>
+      ${statusBadge}</button>`);
+  }
+  return cards;
 }
 
 function renderArchitecture(){
@@ -497,7 +567,7 @@ function renderArchitecture(){
   })]));
   const problemsOnly = archStatus.value === 'issues';
   const allFloors = towerFloors(units);
-  const matchesFloor = floor=>matches(floor.title) || matches(floor.level) || (floor.kind === 'upper' && matches('기능별 층'));
+  const matchesFloor = floor=>matches(floor.title) || matches(floor.level) || (floor.kind === 'upper' && (matches('기능별 층') || matches('기능층')));
   const matchingFloorUnits = new Set(allFloors.filter(matchesFloor)
     .flatMap(floor=>floor.units.map(unit=>unit.rel)));
   const matchingFlows = architecture.flows.filter(flow=>matches(flow.id));
@@ -530,21 +600,23 @@ function renderArchitecture(){
 
   const filtered = query || archRole.value || problemsOnly;
   document.getElementById('filterNotice').hidden = !(filtered && appState.selectedRel && !visibleIds.has(appState.selectedRel));
-  const showFoundation = !archRole.value && (!problemsOnly || appIssues.length) && matches('app 조립 기초 지하 기반층');
   const floors = allFloors.map(floor=>{
     const rooms = floor.units.filter(unit=>visibleIds.has(unit.rel));
     const basement = floor.kind === 'basement';
+    const frames = basement ? frameCards(architecture, check, appIssues, problemsOnly, archRole.value, matches) : [];
     const floorOnlyMatch = !archRole.value && !problemsOnly && matchesFloor(floor);
-    if(!rooms.length && filtered && !floorOnlyMatch && !(basement && showFoundation)) return '';
+    const totalCount = frames.length + rooms.length;
+    if(!totalCount && filtered && !floorOnlyMatch) return '';
     const stopped = rooms.some(unit=>unit.rel === activeMapId || stops.has(unit.rel));
     const collapsed = collapsedGroups.has(floor.key);
-    const empty = basement && !floor.units.length ? '저장소 부품이 없습니다.' : '표시할 부품이 없습니다.';
+    const contentHtml = frames.concat(rooms.map(unit=>roomCard(unit,check,activeFlow,stops))).join('');
+    const countLabel = basement ? `기반 ${frames.length} · 부품 ${rooms.length}` : `${totalCount}개`;
     return `<section class="tower-floor ${floor.kind}${stopped?' stopped':''}"><h3 class="floor-heading">
       <button type="button" class="group-toggle" data-group="${esc(floor.key)}" aria-expanded="${!collapsed}">
         <span class="floor-level">${esc(floor.level)}</span><span class="floor-title">${esc(floor.title)}</span>
-        ${stopped?'<span class="stop-badge">정차</span>':''}<span class="group-count">${rooms.length}개</span></button></h3>
-      <div class="floor-rooms"${collapsed?' hidden':''}>${rooms.map(unit=>roomCard(unit,check,activeFlow,stops)).join('') || `<p class="arch-empty">${empty}</p>`}</div>
-      ${basement ? foundationBar(appIssues) : ''}</section>`;
+        ${stopped?'<span class="stop-badge">정차</span>':''}<span class="group-count">${countLabel}</span></button></h3>
+      <div class="floor-rooms"${collapsed?' hidden':''}>${contentHtml || '<p class="arch-empty">표시할 부품이 없습니다.</p>'}</div>
+      </section>`;
   }).join('');
 
   const focused = archContent.contains(document.activeElement) ? document.activeElement.dataset : null;
@@ -606,6 +678,16 @@ archContent.addEventListener('click', event=>{
     if(collapsedGroups.has(group)) collapsedGroups.delete(group);
     else collapsedGroups.add(group);
     renderArchitecture();
+    return;
+  }
+  if(button.dataset.frame === 'app'){
+    const firstFlow = appState.data.architecture.flows[0];
+    if(firstFlow){ selectFlow(firstFlow); switchTab('card'); }
+    return;
+  }
+  if(button.dataset.frame === 'check'){
+    const raw = document.querySelector('details.raw-log');
+    if(raw){ raw.open = true; raw.scrollIntoView({behavior:'smooth', block:'nearest'}); }
     return;
   }
   const id = button.dataset.node;
@@ -672,7 +754,7 @@ async function removeUnit(rel, button){
 document.getElementById('btnRemoveUnit').onclick = e=>removeUnit(appState.selectedRel, e.currentTarget);
 const newUnitForm = document.getElementById('newUnitForm');
 function newUnitDraftKey(){
-  return 'blockkit_new_unit:' + appState.data.project_name;
+  return 'blockkit_new_unit:' + projectId();
 }
 function restoreNewUnitDraft(){
   newUnitForm.reset();
@@ -734,7 +816,7 @@ function selectUnit(rel, nodeId=rel){
 }
 
 function draftKey(rel){
-  return `blockkit_draft:${appState.data.project_name}:${rel}`;
+  return `blockkit_draft:${projectId()}:${rel}`;
 }
 
 function readDraft(key){
@@ -1029,7 +1111,7 @@ document.getElementById('btnSaveCard').onclick = async ()=>{
 
 document.getElementById('btnCheck').onclick = async ()=>{
   toast('점검하는 중...');
-  try{ const res = await api('/api/check', {offline:true}); renderState(res.state); toast('점검이 끝났습니다.'); }
+  try{ const res = await api('/api/check', {offline:false}); renderState(res.state); toast('점검이 끝났습니다.'); }
   catch(e){ toast(e.message); }
 };
 
@@ -1092,19 +1174,23 @@ const runButton = document.getElementById('btnRunApp');
 async function runApp(){
   if(runButton.disabled) return;
   runButton.disabled = true;
+  const gen = runGeneration;
   const out = document.getElementById('runOut');
   out.textContent = '실행 중...';
   try{
     const res = await api('/api/run', runInputs());
+    if(gen !== runGeneration) return;
     const r = res.result;
     out.textContent = `[종료 코드: ${r.exit_code}]\n` + (r.stdout || '') + (r.stderr ? `\n[오류]\n${r.stderr}` : '');
-  }catch(e){ out.textContent = e.message; }
+  }catch(e){
+    if(gen === runGeneration) out.textContent = e.message;
+  }
   finally{ runButton.disabled = false; }
 }
 runButton.onclick = runApp;
 
 function scenarioKey(){
-  return 'blockkit_scenarios:' + appState.data.project_name;
+  return 'blockkit_scenarios:' + projectId();
 }
 function readScenarios(){
   const raw = localStorage.getItem(scenarioKey());
@@ -1197,6 +1283,38 @@ watchButton.onclick = ()=>{
   watchButton.title = '';
 };
 
+async function switchProject(path){
+  toast('프로젝트를 전환하는 중...');
+  const res = await api('/api/project/switch', {path});
+  renderState(res.state);
+  toast(res.state.project_name + ' 프로젝트를 열었습니다.');
+}
+
+document.getElementById('projectSelect').onchange = async e=>{
+  const prev = appState.data?.project_root || '';
+  try{ await switchProject(e.target.value); }
+  catch(err){
+    e.target.value = prev;
+    toast(err.message);
+  }
+};
+
+const projectDialog = document.getElementById('projectDialog');
+const projectPathInput = document.getElementById('projectPathInput');
+document.getElementById('btnAddProject').onclick = ()=>{
+  projectPathInput.value = '';
+  projectDialog.showModal();
+  projectPathInput.focus();
+};
+document.getElementById('btnCloseProjectDialog').onclick = ()=>projectDialog.close();
+document.getElementById('projectDialogForm').onsubmit = async e=>{
+  e.preventDefault();
+  try{
+    await switchProject(projectPathInput.value);
+    projectDialog.close();
+  }catch(err){ toast(err.message); }
+};
+
 async function pollWatch(){
   if(!liveWatch || watchBusy) return;
   watchBusy = true;
@@ -1209,7 +1327,7 @@ async function pollWatch(){
     watchButton.title = '';
     const reconnecting = !connectionBanner.hidden;
     connectionBanner.hidden = true;
-    if(!reconnecting && watch.fingerprint === rendered?.fingerprint) return;
+    if(!reconnecting && watch.fingerprint === rendered?.fingerprint && watch.project_root === rendered?.project_root) return;
     const res = await api('/api/state');
     if(stillCurrent()) renderState(res.state);
   }catch(e){

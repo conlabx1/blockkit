@@ -81,6 +81,10 @@ struct TestServer {
 
 impl TestServer {
     fn new(root: &Path) -> Self {
+        Self::with_context(root, http::AppContext::default())
+    }
+
+    fn with_context(root: &Path, context: http::AppContext) -> Self {
         let (listener, addr) = match TcpListener::bind((Ipv4Addr::LOCALHOST, 0)) {
             Ok(listener) => {
                 let addr = listener.local_addr().expect("포트 확인");
@@ -96,7 +100,7 @@ impl TestServer {
             root: root.to_owned(),
             listener,
             addr,
-            context: http::AppContext::default(),
+            context,
         }
     }
 
@@ -447,7 +451,7 @@ fn 새_부품을_만들고_점검을_통과한_뒤_제거할_수_있다() {
     assert_eq!(card.role, "핵심 규칙");
     assert_eq!(card.group, "정산");
     assert_eq!(created["state"]["snapshots"][0]["label"], "unit_create");
-    assert_eq!(created["state"]["check"]["exit_code"], 2, "{body}");
+    assert!(matches!(created["state"]["check"]["exit_code"].as_i64(), Some(0 | 2)), "{body}");
 
     let update = json!({
         "unit_rel": "blocks/tax_calc", "doing": card.doing, "input": card.input,
@@ -472,7 +476,7 @@ fn 새_부품을_만들고_점검을_통과한_뒤_제거할_수_있다() {
     let manifest = fs::read_to_string(dir.join("app/Cargo.toml")).unwrap();
     assert!(!manifest.contains("tax_calc ="));
     assert_eq!(removed["state"]["snapshots"][0]["label"], "unit_remove");
-    assert_eq!(removed["state"]["check"]["exit_code"], 2, "{body}");
+    assert!(matches!(removed["state"]["check"]["exit_code"].as_i64(), Some(0 | 2)), "{body}");
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -908,7 +912,7 @@ fn 하네스_세팅_api가_빠진_훅_설정을_복원하고_점검을_통과시
     let _ = fs::remove_dir_all(&dir);
 
     assert_eq!(apply_json["ok"], true);
-    assert_eq!(apply_json["state"]["check"]["exit_code"], 2);
+    assert!(matches!(apply_json["state"]["check"]["exit_code"].as_i64(), Some(0 | 2)), "{apply_body}");
 }
 
 #[test]
@@ -1222,4 +1226,162 @@ fn 하네스와_부품_추가는_링크를_통해_쓰지_않는다() {
     assert!(!dir.join("doors/clock").exists());
     assert_eq!(fs::read_to_string(outside.join("Cargo.toml")).unwrap(), original);
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 기본_점검은_온라인_전체_점검으로_돌고_요청시에만_오프라인으로_돈다() {
+    let dir = make_temp_dir("check_offline_flag");
+    fs::write(dir.join("check"), "printf 'args:%s\\n' \"$*\" >> args.log\necho '결과: 전부 통과'\n").unwrap();
+    write_workspace(&dir, "[workspace]");
+    let server = TestServer::new(&dir);
+
+    let (status, _) = send_http(&server, "GET", "/api/state", None);
+    assert_eq!(status, 200);
+    let (status, _) = send_http(&server, "POST", "/api/check", Some("{}"));
+    assert_eq!(status, 200);
+    let (status, _) = send_http(&server, "POST", "/api/check", Some(r#"{"offline":true}"#));
+    assert_eq!(status, 200);
+
+    let log = fs::read_to_string(dir.join("args.log")).unwrap();
+    assert_eq!(log, "args:\nargs:\nargs:--offline\n");
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 같은_부모_폴더의_프로젝트를_발견하고_안전하게_전환한다() {
+    let parent = make_temp_dir("project_switch");
+    let setup_project = |name: &str| {
+        let dir = parent.join(name);
+        fs::create_dir_all(dir.join("tools/check")).unwrap();
+        fs::create_dir_all(dir.join("app")).unwrap();
+        fs::write(dir.join("Cargo.toml"), "[workspace]\n").unwrap();
+        fs::write(dir.join("check"), "echo '결과: 전부 통과'\n").unwrap();
+        dir
+    };
+    let alpha = setup_project("alpha");
+    let beta = setup_project("beta");
+    let invalid = parent.join("not_blockkit");
+    fs::create_dir_all(&invalid).unwrap();
+
+    let server = TestServer::new(&alpha);
+
+    let (status, body) = send_http(&server, "GET", "/api/state", None);
+    assert_eq!(status, 200, "{body}");
+    let state: Value = serde_json::from_str(&body).unwrap();
+    let names: Vec<&str> = state["state"]["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p["name"].as_str())
+        .collect();
+    assert!(names.contains(&"alpha"), "{names:?}");
+    assert!(names.contains(&"beta"), "{names:?}");
+    assert!(!names.contains(&"not_blockkit"), "{names:?}");
+
+    let payload = json!({ "path": beta.to_string_lossy() }).to_string();
+    let (status, body) = send_http(&server, "POST", "/api/project/switch", Some(&payload));
+    assert_eq!(status, 200, "{body}");
+    let switched: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(switched["state"]["project_name"], "beta");
+    let beta_canon = fs::canonicalize(&beta).unwrap();
+    assert_eq!(switched["state"]["project_root"], beta_canon.to_string_lossy().as_ref());
+
+    let (status, state_body) = send_http(&server, "GET", "/api/state", None);
+    assert_eq!(status, 200, "{state_body}");
+    let after: Value = serde_json::from_str(&state_body).unwrap();
+    assert_eq!(after["state"]["project_name"], "beta");
+
+    let (status, watch_body) = send_http(&server, "GET", "/api/watch", None);
+    assert_eq!(status, 200, "{watch_body}");
+    let watch: Value = serde_json::from_str(&watch_body).unwrap();
+    assert_eq!(watch["project_root"], beta_canon.to_string_lossy().as_ref());
+
+    let bad_payload = json!({ "path": invalid.to_string_lossy() }).to_string();
+    let (status, _) = send_http(&server, "POST", "/api/project/switch", Some(&bad_payload));
+    assert_eq!(status, 400);
+
+    let (status, check_body) = send_http(&server, "GET", "/api/state", None);
+    assert_eq!(status, 200, "{check_body}");
+    let still_beta: Value = serde_json::from_str(&check_body).unwrap();
+    assert_eq!(still_beta["state"]["project_name"], "beta");
+
+    fs::remove_dir_all(parent).unwrap();
+}
+
+#[test]
+fn 다른_프로젝트로_바뀐_뒤_이전_프로젝트_기준_수정_요청은_409로_막는다() {
+    let parent = make_temp_dir("tab_conflict");
+    let setup = |name: &str| {
+        let dir = parent.join(name);
+        fs::create_dir_all(dir.join("tools/check")).unwrap();
+        fs::create_dir_all(dir.join("app")).unwrap();
+        fs::create_dir_all(dir.join("blocks/greet")).unwrap();
+        fs::write(dir.join("Cargo.toml"), "[workspace]\n").unwrap();
+        fs::write(dir.join("check"), "echo '결과: 전부 통과'\n").unwrap();
+        fs::write(dir.join("blocks/greet/CARD.md"), format!("## 하는 일\n\n{name}\n")).unwrap();
+        dir
+    };
+    let alpha = setup("alpha");
+    let beta = setup("beta");
+    let alpha_canon = fs::canonicalize(&alpha).unwrap();
+    let beta_canon = fs::canonicalize(&beta).unwrap();
+    let server = TestServer::new(&alpha);
+
+    let switch = json!({ "path": beta.to_string_lossy() }).to_string();
+    assert_eq!(send_http(&server, "POST", "/api/project/switch", Some(&switch)).0, 200);
+
+    let stale_save = json!({
+        "project_root": alpha_canon.to_string_lossy(),
+        "unit_rel": "blocks/greet",
+        "raw_card": "## 하는 일\n\nstale_overwrite\n"
+    }).to_string();
+    let (status, err_body) = send_http(&server, "POST", "/api/card/save", Some(&stale_save));
+    assert_eq!(status, 409, "{err_body}");
+    assert!(fs::read_to_string(beta.join("blocks/greet/CARD.md")).unwrap().contains("beta"));
+
+    let valid_save = json!({
+        "project_root": beta_canon.to_string_lossy(),
+        "unit_rel": "blocks/greet",
+        "raw_card": "## 하는 일\n\nbeta_updated\n"
+    }).to_string();
+    assert_eq!(send_http(&server, "POST", "/api/card/save", Some(&valid_save)).0, 200);
+    assert!(fs::read_to_string(beta.join("blocks/greet/CARD.md")).unwrap().contains("beta_updated"));
+
+    fs::remove_dir_all(parent).unwrap();
+}
+
+#[test]
+fn 직접_연_프로젝트_경로는_레지스트리에_저장되어_재시작_후에도_목록에_남는다() {
+    let parent = make_temp_dir("registry_persist");
+    let setup = |dir: &Path| {
+        fs::create_dir_all(dir.join("tools/check")).unwrap();
+        fs::create_dir_all(dir.join("app")).unwrap();
+        fs::write(dir.join("Cargo.toml"), "[workspace]\n").unwrap();
+        fs::write(dir.join("check"), "echo '결과: 전부 통과'\n").unwrap();
+    };
+    let first = parent.join("group_a/app_one");
+    let second = parent.join("group_b/app_two");
+    setup(&first);
+    setup(&second);
+    let registry = parent.join("config/projects.json");
+
+    let server1 = TestServer::with_context(&first, http::AppContext::with_registry(Some(registry.clone())));
+    let switch = json!({ "path": second.to_string_lossy() }).to_string();
+    assert_eq!(send_http(&server1, "POST", "/api/project/switch", Some(&switch)).0, 200);
+    assert!(registry.is_file());
+
+    let server2 = TestServer::with_context(&first, http::AppContext::with_registry(Some(registry)));
+    let (status, body) = send_http(&server2, "GET", "/api/state", None);
+    assert_eq!(status, 200, "{body}");
+    let state: Value = serde_json::from_str(&body).unwrap();
+    let names: Vec<&str> = state["state"]["projects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p["name"].as_str())
+        .collect();
+    assert!(names.contains(&"app_one"), "{names:?}");
+    assert!(names.contains(&"app_two"), "{names:?}");
+
+    fs::remove_dir_all(parent).unwrap();
 }

@@ -66,6 +66,18 @@ fn parse_args() -> Result<(PathBuf, Option<u16>, bool), String> {
     Ok((resolved_root, port, no_open))
 }
 
+fn default_registry_path() -> Option<PathBuf> {
+    if let Some(path) = env::var_os("BLOCKKIT_STUDIO_REGISTRY") {
+        return Some(PathBuf::from(path));
+    }
+    env::var_os("HOME").map(|home| {
+        PathBuf::from(home)
+            .join(".config")
+            .join("blockkit-studio")
+            .join("projects.json")
+    })
+}
+
 fn bind_listener(requested_port: Option<u16>) -> Result<TcpListener, String> {
     if let Some(p) = requested_port {
         return TcpListener::bind(("127.0.0.1", p))
@@ -118,7 +130,7 @@ fn main() -> ExitCode {
     }
 
     let shared_root = Arc::new(root);
-    let context = Arc::new(http::AppContext::default());
+    let context = Arc::new(http::AppContext::with_registry(default_registry_path()));
     let active = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
         let Ok(stream) = stream else {
