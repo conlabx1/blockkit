@@ -909,10 +909,22 @@ fn 하네스_세팅_api가_빠진_훅_설정을_복원하고_점검을_통과시
     );
     assert_eq!(st_apply, 200);
     let apply_json: Value = serde_json::from_str(&apply_body).expect("apply JSON");
-    let _ = fs::remove_dir_all(&dir);
-
     assert_eq!(apply_json["ok"], true);
     assert!(matches!(apply_json["state"]["check"]["exit_code"].as_i64(), Some(0 | 2)), "{apply_body}");
+
+    fs::remove_file(dir.join(".claude/settings.json")).expect("settings.json 삭제");
+    let (st_claude, claude_body) = send_http(
+        &server,
+        "POST",
+        "/api/harness/setup",
+        Some(r#"{"id":"claude"}"#),
+    );
+    assert_eq!(st_claude, 200);
+    let claude_json: Value = serde_json::from_str(&claude_body).expect("claude JSON");
+    let _ = fs::remove_dir_all(&dir);
+
+    assert_eq!(claude_json["ok"], true);
+    assert!(matches!(claude_json["state"]["check"]["exit_code"].as_i64(), Some(0 | 2)), "{claude_body}");
 }
 
 #[test]

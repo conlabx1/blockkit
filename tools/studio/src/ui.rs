@@ -1348,7 +1348,13 @@ const btnSaveFrame = document.getElementById('btnSaveFrame');
 function renderFrameSelect(flows){
   const files = ['app/src/main.rs', ...flows.map(f=>f.id).filter(id=>id !== 'app/src/main.rs')];
   frameSelect.innerHTML = files.map(rel=>`<option value="${esc(rel)}">${esc(rel)}</option>`).join('');
-  if(!files.includes(selectedFrameRel)) selectedFrameRel = 'app/src/main.rs';
+  if(!files.includes(selectedFrameRel)){
+    selectedFrameRel = 'app/src/main.rs';
+    frameLoaded = false;
+    btnSaveFrame.disabled = true;
+    frameEditor.value = '';
+    if(document.getElementById('panelFrame').style.display === 'block') loadFrameFile(selectedFrameRel);
+  }
   frameSelect.value = selectedFrameRel;
 }
 

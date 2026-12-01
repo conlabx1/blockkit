@@ -13,6 +13,7 @@ const MAX_BODY_BYTES: usize = 2 * 1024 * 1024;
 const MAX_HEADER_BYTES: u64 = 64 * 1024;
 const MAX_HEADER_LINES: usize = 100;
 const IO_TIMEOUT: Duration = Duration::from_secs(10);
+const BODY_TIMEOUT: Duration = Duration::from_secs(30);
 
 type CheckCache = Option<(PathBuf, String, project::CheckResult)>;
 
@@ -192,7 +193,7 @@ fn send_response(stream: &mut impl Write, status: u16, content_type: &str, body:
         _ => "Internal Server Error",
     };
     let header = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nContent-Security-Policy: default-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'\r\nX-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
         body.len()
     );
     let _ = stream.write_all(header.as_bytes());
@@ -330,7 +331,7 @@ fn read_http_request<R: Read>(
     if Instant::now() >= deadline {
         return Err((400, "요청 헤더 시간 초과".into()));
     }
-    reader.get_mut().header_deadline = None;
+    reader.get_mut().header_deadline = Some(Instant::now() + BODY_TIMEOUT);
     let mut body = vec![0u8; length];
     reader
         .read_exact(&mut body)

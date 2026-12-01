@@ -641,14 +641,24 @@ fn visit_files(root: &Path, rel: &Path, recursive: bool, visit: &mut impl FnMut(
     }
 }
 
+fn clean_command(program: &str, root: &Path) -> Command {
+    let mut cmd = Command::new(program);
+    cmd.current_dir(root).env_clear();
+    for key in ["HOME", "TMPDIR", "LANG"] {
+        if let Some(val) = env::var_os(key) {
+            cmd.env(key, val);
+        }
+    }
+    cmd.env("PATH", cargo_env_path());
+    cmd
+}
+
 pub fn run_check(root: &Path, offline: bool) -> CheckResult {
-    let mut cmd = Command::new("sh");
+    let mut cmd = clean_command("sh", root);
     cmd.arg("check");
     if offline {
         cmd.arg("--offline");
     }
-    cmd.current_dir(root);
-    cmd.env("PATH", cargo_env_path());
 
     match cmd.output() {
         Ok(out) => {
@@ -800,10 +810,8 @@ fn parse_check_output(root: &Path, exit_code: i32, raw: &str) -> CheckResult {
 }
 
 pub fn run_cargo_update_workspace(root: &Path) -> Result<(), String> {
-    let out = Command::new("cargo")
+    let out = clean_command("cargo", root)
         .args(["update", "--workspace"])
-        .current_dir(root)
-        .env("PATH", cargo_env_path())
         .output()
         .map_err(|e| format!("cargo update 실행 실패: {e}"))?;
     if out.status.success() {
@@ -1180,13 +1188,16 @@ fn read_run_output(mut pipe: impl Read) -> io::Result<String> {
 }
 
 pub fn run_app(root: &Path, args: &[String], stdin_text: &str) -> RunResult {
-    let mut cmd = Command::new("cargo");
+    let mut cmd = clean_command("cargo", root);
     cmd.args(["run", "-q", "-p", "app", "--"]);
     for arg in args {
         cmd.arg(arg);
     }
-    cmd.current_dir(root);
-    cmd.env("PATH", cargo_env_path());
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     cmd.stdin(Stdio::piped());
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
@@ -1236,6 +1247,11 @@ pub fn run_app(root: &Path, args: &[String], stdin_text: &str) -> RunResult {
             }
             Ok(_) => {
                 if Instant::now() >= deadline {
+                    #[cfg(unix)]
+                    let _ = Command::new("/bin/kill")
+                        .args(["-KILL", &format!("-{}", child.id())])
+                        .stderr(Stdio::null())
+                        .status();
                     let _ = child.kill();
                     let _ = child.wait();
                     return RunResult {
@@ -1378,5 +1394,13 @@ mod tests {
         assert_eq!(check.unit_issues["app"].len(), 1);
         assert!(!check.failed_rules.contains_key("app"));
         assert!(!check.unit_issues.contains_key("blocks/other"));
+    }
+
+    #[test]
+    fn 자식_명령에는_비밀_환경_변수를_물려주지_않는다() {
+        let cmd = clean_command("cargo", Path::new("."));
+        let envs: Vec<_> = cmd.get_envs().collect();
+        assert!(envs.iter().any(|(k, v)| *k == "PATH" && v.is_some()));
+        assert!(!envs.iter().any(|(k, _)| *k == "RUSTFLAGS" || *k == "AWS_SECRET_ACCESS_KEY"));
     }
 }
