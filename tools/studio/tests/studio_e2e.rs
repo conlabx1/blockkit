@@ -135,8 +135,9 @@ fn exchange_request(mut stream: impl Read + Write, request: &str) -> String {
 fn send_http(server: &TestServer, method: &str, path: &str, body: Option<&str>) -> (u16, String) {
     let payload = body.unwrap_or("");
     let req = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+        "{method} {path} HTTP/1.1\r\nHost: {}\r\nX-Studio-Token: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
         server.addr,
+        server.context.token(),
         payload.len()
     );
     parse_response(&server.exchange(&req))
@@ -1430,5 +1431,80 @@ fn 앱_프레임_파일을_읽고_새_흐름을_저장하며_허용_밖_경로�
         assert_eq!(send_http(&server, "POST", "/api/frame/read", Some(&payload)).0, 400, "{bad_rel}");
     }
 
+    fs::remove_dir_all(dir).unwrap();
+}
+
+fn make_switch_target(parent: &Path) -> PathBuf {
+    let target = parent.join("target_project");
+    fs::create_dir_all(target.join("tools/check")).unwrap();
+    fs::create_dir_all(target.join("app")).unwrap();
+    fs::write(target.join("Cargo.toml"), "[workspace]\n").unwrap();
+    fs::write(target.join("check"), "touch check_ran\necho '결과: 전부 통과'\n").unwrap();
+    target
+}
+
+fn send_with_token_header(server: &TestServer, method: &str, path: &str, token_header: &str, body: &str) -> u16 {
+    let req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: {}\r\nOrigin: http://{}\r\n{token_header}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        server.addr,
+        server.addr,
+        body.len()
+    );
+    parse_response(&server.exchange(&req)).0
+}
+
+#[test]
+fn 토큰이_없거나_틀린_프로젝트_전환은_거부하고_점검을_실행하지_않는다() {
+    let parent = make_temp_dir("token_switch");
+    let home = parent.join("home_project");
+    fs::create_dir_all(&home).unwrap();
+    let target = make_switch_target(&parent);
+    let server = TestServer::new(&home);
+    let switch = json!({ "path": target.to_string_lossy() }).to_string();
+    let wrong = "X-Studio-Token: 0000000000000000000000000000000000000000000000000000000000000000\r\n";
+    let raw_no_origin = format!(
+        "POST /api/project/switch HTTP/1.1\r\nHost: {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{switch}",
+        server.addr,
+        switch.len()
+    );
+
+    assert_eq!(parse_response(&server.exchange(&raw_no_origin)).0, 403);
+    assert_eq!(send_with_token_header(&server, "POST", "/api/project/switch", "", &switch), 403);
+    assert_eq!(send_with_token_header(&server, "POST", "/api/project/switch", wrong, &switch), 403);
+    assert!(!target.join("check_ran").exists());
+
+    let right = format!("X-Studio-Token: {}\r\n", server.context.token());
+    assert_eq!(send_with_token_header(&server, "POST", "/api/project/switch", &right, &switch), 200);
+    assert!(target.join("check_ran").exists());
+    fs::remove_dir_all(parent).unwrap();
+}
+
+#[test]
+fn 토큰이_없거나_틀린_상태_조회는_거부한다() {
+    let dir = make_temp_dir("token_state");
+    fs::write(dir.join("check"), "touch check_ran\necho '결과: 전부 통과'\n").unwrap();
+    let server = TestServer::new(&dir);
+    let wrong = format!("X-Studio-Token: {}x\r\n", server.context.token());
+    assert_eq!(send_with_token_header(&server, "GET", "/api/state", "", ""), 403);
+    assert_eq!(send_with_token_header(&server, "GET", "/api/state", &wrong, ""), 403);
+    assert!(!dir.join("check_ran").exists());
+    let right = format!("X-Studio-Token: {}\r\n", server.context.token());
+    assert_eq!(send_with_token_header(&server, "GET", "/api/state", &right, ""), 200);
+    assert!(dir.join("check_ran").exists());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn 실행마다_다른_토큰을_만들고_화면_파일에는_토큰을_넣지_않는다() {
+    let a = http::AppContext::default();
+    let b = http::AppContext::default();
+    assert_eq!(a.token().len(), 64);
+    assert!(a.token().bytes().all(|c| c.is_ascii_hexdigit()));
+    assert_ne!(a.token(), b.token());
+    let dir = make_temp_dir("token_page");
+    let server = TestServer::new(&dir);
+    let raw = server.exchange(&format!("GET / HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n", server.addr));
+    assert!(raw.starts_with("HTTP/1.1 200"));
+    assert!(!raw.contains(server.context.token()));
     fs::remove_dir_all(dir).unwrap();
 }

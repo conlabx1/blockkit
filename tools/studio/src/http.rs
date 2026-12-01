@@ -24,10 +24,27 @@ struct ContextState {
     saved_projects: Vec<PathBuf>,
 }
 
-#[derive(Default)]
 pub struct AppContext {
     state: Mutex<ContextState>,
     registry_path: Option<PathBuf>,
+    token: String,
+}
+
+impl Default for AppContext {
+    fn default() -> Self {
+        Self::with_registry(None)
+    }
+}
+
+fn new_token() -> String {
+    let mut bytes = [0u8; 32];
+    getrandom::getrandom(&mut bytes).expect("운영체제 난수로 공방 토큰을 만들지 못했습니다.");
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn same_token(given: &str, expected: &str) -> bool {
+    given.len() == expected.len()
+        && given.bytes().zip(expected.bytes()).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0
 }
 
 fn is_regular_file(path: &Path) -> bool {
@@ -234,6 +251,7 @@ fn read_head_line(reader: &mut impl BufRead) -> Result<String, HttpError> {
 fn read_request_head(
     reader: &mut impl BufRead,
     port: u16,
+    token: &str,
 ) -> Result<(String, String, usize), HttpError> {
     let mut head = reader.take(MAX_HEADER_BYTES);
     let request_line = read_head_line(&mut head)?;
@@ -246,6 +264,7 @@ fn read_request_head(
     let allowed_hosts = [format!("127.0.0.1:{port}"), format!("localhost:{port}")];
     let local_host = |host: &str| allowed_hosts.iter().any(|h| h.eq_ignore_ascii_case(host));
     let mut has_host = false;
+    let mut token_ok = None;
     let mut content_length = None;
     for count in 0..=MAX_HEADER_LINES {
         let line = read_head_line(&mut head)?;
@@ -280,6 +299,8 @@ fn read_request_head(
                 return Err((403, "허용되지 않은 Host입니다.".into()));
             }
             has_host = true;
+        } else if key.eq_ignore_ascii_case("X-Studio-Token") {
+            token_ok = Some(token_ok.is_none() && same_token(value, token));
         } else if method == "POST" {
             if key.eq_ignore_ascii_case("Origin") || key.eq_ignore_ascii_case("Referer") {
                 let origin = value.strip_prefix("http://").unwrap_or("");
@@ -303,6 +324,9 @@ fn read_request_head(
         return Err((403, "로컬 Host 헤더가 필요합니다.".into()));
     }
     let path = target.split('?').next().unwrap_or(target);
+    if path.starts_with("/api/") && token_ok != Some(true) {
+        return Err((403, "공방 토큰이 없거나 맞지 않습니다. 터미널에 찍힌 주소로 공방을 다시 열어 주세요.".into()));
+    }
     Ok((method.to_string(), path.to_string(), content_length.unwrap_or(0)))
 }
 
@@ -328,11 +352,12 @@ impl<R: Read> Read for TimedReader<'_, R> {
 fn read_http_request<R: Read>(
     stream: &mut R,
     port: u16,
+    token: &str,
     set_timeout: fn(&R, Option<Duration>) -> io::Result<()>,
 ) -> Result<(String, String, Vec<u8>), HttpError> {
     let deadline = Instant::now() + IO_TIMEOUT;
     let mut reader = BufReader::new(TimedReader { stream, set_timeout, header_deadline: Some(deadline) });
-    let (method, path, length) = read_request_head(&mut reader, port)?;
+    let (method, path, length) = read_request_head(&mut reader, port, token)?;
     if Instant::now() >= deadline {
         return Err((400, "요청 헤더 시간 초과".into()));
     }
@@ -398,7 +423,12 @@ impl AppContext {
                 ..ContextState::default()
             }),
             registry_path,
+            token: new_token(),
         }
+    }
+
+    pub fn token(&self) -> &str {
+        &self.token
     }
 
     fn active_root(&self, fallback: &Path) -> Result<PathBuf, HttpError> {
@@ -464,7 +494,7 @@ pub fn handle_http<S: Read + Write>(
     context: &AppContext,
     set_timeout: fn(&S, Option<Duration>) -> io::Result<()>,
 ) {
-    let (method, path, body) = match read_http_request(&mut stream, port, set_timeout) {
+    let (method, path, body) = match read_http_request(&mut stream, port, &context.token, set_timeout) {
         Ok(req) => req,
         Err((code, msg)) => return send_err(&mut stream, code, &msg),
     };
@@ -635,8 +665,10 @@ fn handle_project_action(
 mod tests {
     use super::*;
 
+    const TEST_TOKEN: &str = "test-token";
+
     fn parse_request(request: &str) -> Result<(String, String, Vec<u8>), HttpError> {
-        read_http_request(&mut request.as_bytes(), 4173, |_, _| Ok(()))
+        read_http_request(&mut request.as_bytes(), 4173, TEST_TOKEN, |_, _| Ok(()))
     }
 
     #[test]
@@ -681,7 +713,7 @@ mod tests {
 
     #[test]
     fn 같은_출처의_페이지가_보낸_json_본문을_읽는다() {
-        let req = "POST /api/undo HTTP/1.1\r\nHost: localhost:4173\r\nOrigin: http://localhost:4173\r\nReferer: http://localhost:4173/\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: 2\r\n\r\n{}";
+        let req = "POST /api/undo HTTP/1.1\r\nHost: localhost:4173\r\nX-Studio-Token: test-token\r\nOrigin: http://localhost:4173\r\nReferer: http://localhost:4173/\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: 2\r\n\r\n{}";
         let (_, _, body) = parse_request(req).expect("로컬 페이지 요청 허용");
         assert_eq!(body, b"{}");
     }
