@@ -201,7 +201,7 @@ fn main() -> ExitCode {
         let mut input = String::new();
         let _ = std::io::stdin().read_to_string(&mut input);
         let harness = args.get(at + 1).map_or("", String::as_str);
-        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
+        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_default();
         let found = match serde_json::from_str::<Value>(&input) {
             Ok(data) => value("--root").and_then(|root| guard::Guard::new(Path::new(root), &home).judge(harness, &data)),
             Err(_) if !input.trim().is_empty() && ["codex", "hermes", "antigravity"].contains(&harness) => Some("읽지 못한 도구 호출".to_string()),

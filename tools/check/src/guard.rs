@@ -1,10 +1,11 @@
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::fs;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
-const LOCKED_FILES: [&str; 4] = ["check", "studio", "rust-toolchain.toml", "rust-toolchain"];
+const LOCKED_FILES: [&str; 6] = ["check", "check.cmd", "studio", "studio.cmd", "rust-toolchain.toml", "rust-toolchain"];
 const LOCKED_DIRS: [&str; 6] = ["tools/check", "tools/studio", ".cargo", ".codex", ".claude", ".agents"];
 const HOLDERS: [&str; 2] = ["tools", ""];
 const BUILT: [&str; 2] = ["tools/check/target", "tools/studio/target"];
@@ -416,7 +417,15 @@ fn resolve(full: &Path) -> Option<PathBuf> {
 }
 
 fn identity(path: &Path) -> Option<(u64, u64)> {
-    fs::metadata(path).ok().map(|meta| (meta.dev(), meta.ino()))
+    #[cfg(unix)]
+    {
+        fs::metadata(path).ok().map(|meta| (meta.dev(), meta.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
 }
 
 pub struct Guard {
@@ -445,7 +454,7 @@ impl Guard {
     }
 
     fn inside(&self, full: &Path) -> Option<String> {
-        let lower = |rel: &Path| rel.to_string_lossy().to_lowercase().trim_end_matches('/').to_string();
+        let lower = |rel: &Path| rel.to_string_lossy().replace('\\', "/").to_lowercase().trim_end_matches('/').to_string();
         if let Some(rel) = self.roots.iter().find_map(|root| full.strip_prefix(root).ok()) {
             return Some(lower(rel));
         }
@@ -1417,6 +1426,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn 링크를_거쳐도_틀_파일을_알아본다() {
         let root = std::env::temp_dir().join(format!("blockkit-guard-link-{}", std::process::id()));

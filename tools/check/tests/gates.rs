@@ -912,7 +912,9 @@ fn 훅이나_잠금_승인_규칙이_빠지면_실패한다() {
     // 틀 자체의 파일은 승인을 묻는 것이 아니라 잠겨 있어야 한다. 승인만 물으면 「>」 덧쓰기가 묻지 않고 실행된다.
     let locked = [
         "Edit(/check)",
+        "Edit(/check.cmd)",
         "Edit(/studio)",
+        "Edit(/studio.cmd)",
         "Edit(/tools/check/**)",
         "Edit(/tools/studio/**)",
         "Edit(/.claude/settings.json)",
@@ -949,7 +951,7 @@ fn 훅이나_잠금_승인_규칙이_빠지면_실패한다() {
     let mut other = settings.clone();
     other["cleanupPeriodDays"] = json!("many");
     broken.push(other);
-    assert_eq!(broken.len(), 25);
+    assert_eq!(broken.len(), 27);
     for changed in broken {
         project.write(DEVICES, &changed.to_string());
         project.fails("장치", &[".claude/settings.json: 틀이 정한 내용과 다릅니다."]);

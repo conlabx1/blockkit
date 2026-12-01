@@ -25,9 +25,11 @@ const HOOK_COMMAND: &str = "sh \"${CLAUDE_PROJECT_DIR}/check\" --hook";
 /// 틀 자체의 파일. .claude/settings.json 의 permissions.deny 에 있어야 편집 도구와 터미널 명령(>, tee, sed, cp, mv, rm)이 이 파일을 고치지 못한다.
 /// 승인만 물으면 「편집 자동 허용」 모드에서 「>」 덧쓰기가 묻지 않고 실행된다. 틀은 이 설정이 적용되지 않는 상위 폴더에서 연 세션에서 고친다.
 /// rust-toolchain 과 .cargo 는 없어야 하는 파일이다. 생기면 점검 명령이 빌드되기 전에 컴파일러와 빌드 설정이 바뀐다.
-const DENY_RULES: [&str; 10] = [
+const DENY_RULES: [&str; 12] = [
     "Edit(/check)",
+    "Edit(/check.cmd)",
     "Edit(/studio)",
+    "Edit(/studio.cmd)",
     "Edit(/tools/check/**)",
     "Edit(/tools/studio/**)",
     "Edit(/.claude/settings.json)",
@@ -530,7 +532,7 @@ fn run_tests(project: &Project, executed: &mut Vec<(String, String)>) -> Gate {
         if message["reason"] != "compiler-artifact" || message["profile"]["test"] != true {
             continue;
         }
-        let Some(unit) = Path::new(manifest).parent().and_then(|dir| dir.strip_prefix(&project.root).ok()).map(|dir| dir.to_string_lossy().into_owned()) else { continue };
+        let Some(unit) = Path::new(manifest).parent().and_then(|dir| dir.strip_prefix(&project.root).ok()).map(|dir| dir.to_string_lossy().replace('\\', "/")) else { continue };
         let list = |flags: &[&str]| -> Option<Vec<String>> {
             let done = project.run(program, &[flags, &["--list", "--format", "terse"]].concat(), &unit, TEST_LIMIT).ok().filter(|done| done.code == Some(0))?;
             Some(done.stdout.lines().filter_map(|line| line.strip_suffix(": test")).map(str::to_string).collect())
@@ -834,8 +836,12 @@ pub fn dependencies(project: &Project) -> Gate {
         return skip("점검하지 못했습니다: 인터넷을 쓰지 않도록 실행했습니다(--offline).");
     }
     // 훅은 PATH 가 짧은 환경에서 돌 수 있어서 흔한 설치 위치를 직접 본다.
-    let home = std::env::var("HOME").unwrap_or_default();
-    let programs = ["cargo-audit".to_string(), "/opt/homebrew/bin/cargo-audit".to_string(), "/usr/local/bin/cargo-audit".to_string(), format!("{home}/.cargo/bin/cargo-audit")];
+    let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_default();
+    let programs = if cfg!(windows) {
+        vec!["cargo-audit.exe".to_string(), format!("{home}\\.cargo\\bin\\cargo-audit.exe")]
+    } else {
+        vec!["cargo-audit".to_string(), "/opt/homebrew/bin/cargo-audit".to_string(), "/usr/local/bin/cargo-audit".to_string(), format!("{home}/.cargo/bin/cargo-audit")]
+    };
     let mut found = Vec::new();
     // 프로젝트의 부품과 점검 명령의 부품을 둘 다 본다. 취약점 목록은 처음 한 번만 새로 받는다.
     for (index, lock) in ["Cargo.lock", "tools/check/Cargo.lock", "tools/studio/Cargo.lock"].into_iter().filter(|lock| project.is_file(lock)).enumerate() {

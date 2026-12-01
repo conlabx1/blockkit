@@ -40,10 +40,22 @@ fn is_regular_dir(path: &Path) -> bool {
 
 fn is_valid_blockkit_project(dir: &Path) -> bool {
     is_regular_dir(dir)
-        && is_regular_file(&dir.join("check"))
+        && (is_regular_file(&dir.join("check")) || is_regular_file(&dir.join("check.cmd")))
         && is_regular_dir(&dir.join("tools/check"))
         && is_regular_file(&dir.join("Cargo.toml"))
         && is_regular_dir(&dir.join("app"))
+}
+
+fn canonical_root(path: &Path) -> PathBuf {
+    let canon = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    #[cfg(windows)]
+    if let Some(raw) = canon.to_str()
+        && let Some(rest) = raw.strip_prefix(r"\\?\")
+        && rest.as_bytes().get(1) == Some(&b':')
+    {
+        return PathBuf::from(rest);
+    }
+    canon
 }
 
 fn resolve_project_path(raw: &str) -> Result<PathBuf, String> {
@@ -52,27 +64,20 @@ fn resolve_project_path(raw: &str) -> Result<PathBuf, String> {
         return Err("프로젝트 폴더 경로를 입력해 주세요.".into());
     }
     let expanded = if trimmed == "~" {
-        std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .ok_or_else(|| "홈 폴더를 찾지 못했습니다.".to_string())?
-    } else if let Some(rest) = trimmed.strip_prefix("~/") {
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .ok_or_else(|| "홈 폴더를 찾지 못했습니다.".to_string())?;
+        project::home_dir().ok_or_else(|| "홈 폴더를 찾지 못했습니다.".to_string())?
+    } else if let Some(rest) = trimmed.strip_prefix("~/").or_else(|| trimmed.strip_prefix("~\\")) {
+        let home = project::home_dir().ok_or_else(|| "홈 폴더를 찾지 못했습니다.".to_string())?;
         home.join(rest)
     } else {
         PathBuf::from(trimmed)
     };
     let canon = fs::canonicalize(&expanded)
         .map_err(|_| format!("폴더를 찾을 수 없습니다: {trimmed}"))?;
+    let canon = canonical_root(&canon);
     if !is_valid_blockkit_project(&canon) {
         return Err("유효한 blockkit 프로젝트 폴더가 아닙니다 (check, tools/check, Cargo.toml, app 필요).".into());
     }
     Ok(canon)
-}
-
-fn canonical_root(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
 fn discover_projects(active_root: &Path, saved: &[PathBuf]) -> Vec<Value> {

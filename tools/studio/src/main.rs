@@ -70,12 +70,30 @@ fn default_registry_path() -> Option<PathBuf> {
     if let Some(path) = env::var_os("BLOCKKIT_STUDIO_REGISTRY") {
         return Some(PathBuf::from(path));
     }
-    env::var_os("HOME").map(|home| {
-        PathBuf::from(home)
-            .join(".config")
-            .join("blockkit-studio")
-            .join("projects.json")
-    })
+    #[cfg(windows)]
+    {
+        env::var_os("APPDATA")
+            .or_else(|| env::var_os("USERPROFILE"))
+            .map(|base| PathBuf::from(base).join("blockkit-studio").join("projects.json"))
+    }
+    #[cfg(not(windows))]
+    {
+        env::var_os("HOME").map(|home| {
+            PathBuf::from(home)
+                .join(".config")
+                .join("blockkit-studio")
+                .join("projects.json")
+        })
+    }
+}
+
+fn open_browser(url: &str) {
+    #[cfg(target_os = "macos")]
+    let _ = Command::new("open").arg(url).spawn();
+    #[cfg(windows)]
+    let _ = Command::new("cmd").args(["/C", "start", "", url]).spawn();
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let _ = Command::new("xdg-open").arg(url).spawn();
 }
 
 fn bind_listener(requested_port: Option<u16>) -> Result<TcpListener, String> {
@@ -97,7 +115,7 @@ fn main() -> ExitCode {
         }
     };
 
-    if !root.join("check").is_file() {
+    if !root.join("check").is_file() && !root.join("check.cmd").is_file() {
         eprintln!("blockkit 프로젝트 폴더가 아닙니다: {}", root.display());
         return ExitCode::FAILURE;
     }
@@ -126,7 +144,7 @@ fn main() -> ExitCode {
     println!("Blockkit 공방이 열렸습니다: {url}");
 
     if !no_open {
-        let _ = Command::new("open").arg(&url).spawn();
+        open_browser(&url);
     }
 
     let shared_root = Arc::new(root);

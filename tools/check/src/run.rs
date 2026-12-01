@@ -1,15 +1,20 @@
 //! 다른 프로그램을 실행한다. 환경 변수는 실행에 필요한 것만 넘기고, 정해진 시각이 지나면 멈춘다.
 
 use std::io::Read;
+#[cfg(unix)]
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// 시험은 방금 쓰인 코드를 그대로 실행한다. 주인의 환경 변수에 든 토큰이 그 코드로 넘어가지 않게, 실행에 필요한 것만 넘긴다.
-/// 컴파일러와 검사 도구의 동작을 바꾸는 환경 변수(RUSTFLAGS 등)도 같이 걸러진다.
+#[cfg(unix)]
 const PASSED_ON: [&str; 4] = ["PATH", "HOME", "TMPDIR", "LANG"];
+#[cfg(windows)]
+const PASSED_ON: [&str; 15] = [
+    "PATH", "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "SYSTEMROOT", "SYSTEMDRIVE",
+    "TEMP", "TMP", "APPDATA", "LOCALAPPDATA", "COMSPEC", "PATHEXT", "WINDIR", "LANG",
+];
 
 pub struct Done {
     pub code: Option<i32>,
@@ -28,7 +33,7 @@ pub fn run(program: &str, args: &[&str], dir: &Path, until: Instant) -> Result<D
     let mut command = Command::new(program);
     command.args(args).current_dir(dir).env_clear().stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     command.envs(PASSED_ON.iter().filter_map(|name| Some((name, std::env::var_os(name)?))));
-    // 띄운 프로그램이 또 띄운 프로그램(컴파일러 등)까지 한꺼번에 멈출 수 있게 묶음을 따로 만든다.
+    #[cfg(unix)]
     command.process_group(0);
     let mut child = command.spawn().map_err(|error| Failure::Spawn(error.to_string()))?;
     let (out, err) = (drain(child.stdout.take()), drain(child.stderr.take()));
@@ -39,8 +44,13 @@ pub fn run(program: &str, args: &[&str], dir: &Path, until: Instant) -> Result<D
             _ => break None,
         }
     };
-    // 남아서 출력 통로를 붙잡고 있는 프로그램이 있으면 아래의 읽기가 끝나지 않는다. 그래서 묶음을 통째로 멈춘다.
+    #[cfg(unix)]
     let _ = Command::new("/bin/kill").args(["-KILL", &format!("-{}", child.id())]).stderr(Stdio::null()).status();
+    #[cfg(windows)]
+    {
+        let _ = Command::new("taskkill").args(["/F", "/T", "/PID", &child.id().to_string()]).stderr(Stdio::null()).stdout(Stdio::null()).status();
+        let _ = child.kill();
+    }
     let _ = child.wait();
     // 시험이 화면에 글자가 아닌 바이트를 써도 죽지 않게, 읽을 수 없는 바이트는 바꿔서 읽는다.
     let text = |reader: thread::JoinHandle<Vec<u8>>| String::from_utf8_lossy(&reader.join().unwrap_or_default()).into_owned();

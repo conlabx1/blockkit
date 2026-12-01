@@ -56,24 +56,31 @@ pub struct RunResult {
     pub timed_out: bool,
 }
 
+pub fn home_dir() -> Option<PathBuf> {
+    env::var_os("HOME")
+        .or_else(|| env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+}
+
 pub fn cargo_env_path() -> String {
-    let current = env::var("PATH").unwrap_or_default();
-    let mut parts: Vec<String> = Vec::new();
+    let mut parts: Vec<PathBuf> = Vec::new();
     for candidate in ["/opt/homebrew/opt/rustup/bin", "/usr/local/opt/rustup/bin"] {
         if Path::new(candidate).is_dir() {
-            parts.push(candidate.to_string());
+            parts.push(PathBuf::from(candidate));
         }
     }
-    if let Ok(home) = env::var("HOME") {
-        let cargo_bin = Path::new(&home).join(".cargo/bin");
+    if let Some(home) = home_dir() {
+        let cargo_bin = home.join(".cargo").join("bin");
         if cargo_bin.is_dir() {
-            parts.push(cargo_bin.to_string_lossy().into_owned());
+            parts.push(cargo_bin);
         }
     }
-    if !current.is_empty() {
-        parts.push(current);
+    if let Some(current) = env::var_os("PATH") {
+        parts.extend(env::split_paths(&current));
     }
-    parts.join(":")
+    env::join_paths(parts)
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| env::var("PATH").unwrap_or_default())
 }
 
 pub fn validate_unit_name(name: &str) -> bool {
@@ -644,7 +651,14 @@ fn visit_files(root: &Path, rel: &Path, recursive: bool, visit: &mut impl FnMut(
 fn clean_command(program: &str, root: &Path) -> Command {
     let mut cmd = Command::new(program);
     cmd.current_dir(root).env_clear();
-    for key in ["HOME", "TMPDIR", "LANG"] {
+    #[cfg(windows)]
+    let keys: &[&str] = &[
+        "USERPROFILE", "HOME", "HOMEDRIVE", "HOMEPATH", "SYSTEMROOT", "SYSTEMDRIVE",
+        "TEMP", "TMP", "APPDATA", "LOCALAPPDATA", "COMSPEC", "PATHEXT", "WINDIR", "LANG",
+    ];
+    #[cfg(not(windows))]
+    let keys: &[&str] = &["HOME", "TMPDIR", "LANG"];
+    for key in keys {
         if let Some(val) = env::var_os(key) {
             cmd.env(key, val);
         }
@@ -654,8 +668,22 @@ fn clean_command(program: &str, root: &Path) -> Command {
 }
 
 pub fn run_check(root: &Path, offline: bool) -> CheckResult {
-    let mut cmd = clean_command("sh", root);
-    cmd.arg("check");
+    #[cfg(windows)]
+    let mut cmd = if root.join("check.cmd").is_file() {
+        let mut c = clean_command("cmd", root);
+        c.args(["/C", "check.cmd"]);
+        c
+    } else {
+        let mut c = clean_command("sh", root);
+        c.arg("check");
+        c
+    };
+    #[cfg(not(windows))]
+    let mut cmd = {
+        let mut c = clean_command("sh", root);
+        c.arg("check");
+        c
+    };
     if offline {
         cmd.arg("--offline");
     }
@@ -689,13 +717,13 @@ fn issue_location<'a>(root: &Path, detail: &'a str) -> Option<(&'a str, &'a str)
     let detail = ["실패: ", "건너뜀: ", "돌지 않음: "].iter()
         .find_map(|prefix| detail.strip_prefix(prefix)).unwrap_or(detail);
     let detail = root.to_str().and_then(|root| detail.strip_prefix(root))
-        .and_then(|rest| rest.strip_prefix('/')).unwrap_or(detail);
+        .and_then(|rest| rest.strip_prefix('/').or_else(|| rest.strip_prefix('\\'))).unwrap_or(detail);
     if let Some(message) = detail.strip_prefix("조립(app):") {
         return Some(("app", message));
     }
     let path_end = detail.find(|c: char| c == ':' || c.is_whitespace()).unwrap_or(detail.len());
     let path = &detail[..path_end];
-    let mut parts = path.split('/');
+    let mut parts = path.split(['/', '\\']);
     let kind = parts.next()?;
     let owner = match kind {
         "app" => "app",
@@ -1251,6 +1279,12 @@ pub fn run_app(root: &Path, args: &[String], stdin_text: &str) -> RunResult {
                     let _ = Command::new("/bin/kill")
                         .args(["-KILL", &format!("-{}", child.id())])
                         .stderr(Stdio::null())
+                        .status();
+                    #[cfg(windows)]
+                    let _ = Command::new("taskkill")
+                        .args(["/F", "/T", "/PID", &child.id().to_string()])
+                        .stderr(Stdio::null())
+                        .stdout(Stdio::null())
                         .status();
                     let _ = child.kill();
                     let _ = child.wait();

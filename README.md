@@ -16,14 +16,23 @@ Blockkit is a Rust modular application framework with an automated 8-gate safety
 
 ## 지원 환경과 동작 방식
 
-- 지원 환경: macOS 및 Linux (Unix 계열, `rust-toolchain.toml`에 맞춘 Rust 툴체인 필요)
-- 100% 로컬 동작: 공방 UI와 서버(`127.0.0.1:4173`)는 외부 CDN이나 클라우드 없이 로컬에서 동작합니다. 의존성 취약점 검사(`cargo audit`)만 네트워크를 사용하며, 오프라인일 때는 `./check --offline`으로 건너뛸 수 있습니다.
+- 지원 환경: macOS, Linux, Windows (`rust-toolchain.toml`에 맞춘 Rust 툴체인 필요)
+- 100% 로컬 동작: 공방 UI와 서버(`127.0.0.1:4173`)는 외부 CDN이나 클라우드 없이 로컬에서 동작합니다. 의존성 취약점 검사(`cargo audit`)만 네트워크를 사용하며, 오프라인일 때는 `--offline`으로 건너뛸 수 있습니다.
 
 ## 빠른 시작
+
+macOS / Linux:
 
 ```sh
 ./check
 ./studio
+```
+
+Windows (cmd / PowerShell):
+
+```bat
+check.cmd
+studio.cmd
 ```
 
 자세한 사용법과 설계 규칙은 [사용법.md](사용법.md)를 참고하세요.

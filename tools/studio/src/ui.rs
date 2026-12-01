@@ -426,7 +426,7 @@ function renderProjectSelect(projects, currentRoot, fallbackName){
   const counts = new Map();
   for(const item of list) counts.set(item.name, (counts.get(item.name) || 0) + 1);
   select.innerHTML = list.map(item=>{
-    const parts = (item.path || '').split('/').filter(Boolean);
+    const parts = (item.path || '').split(/[\\/]/).filter(Boolean);
     const parent = parts.length > 1 ? parts[parts.length - 2] : '';
     const label = counts.get(item.name) > 1 && parent ? `${parent}/${item.name}` : item.name;
     return `<option value="${esc(item.path)}" title="${esc(item.path)}"${item.active?' selected':''}>${esc(label)}</option>`;

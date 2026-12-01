@@ -31,7 +31,9 @@ const CLAUDE_SETTINGS: &str = r#"{
   "permissions": {
     "deny": [
       "Edit(/check)",
+      "Edit(/check.cmd)",
       "Edit(/studio)",
+      "Edit(/studio.cmd)",
       "Edit(/tools/check/**)",
       "Edit(/tools/studio/**)",
       "Edit(/.claude/settings.json)",
