@@ -76,8 +76,14 @@ button:disabled{opacity:.55;cursor:not-allowed}
 .scaffolding{position:absolute;inset:0 -7px;width:auto;pointer-events:none;border-inline:2px solid #ad6935}
 .scaffolding::before,.scaffolding::after{content:"";position:absolute;inset-block:0;width:6px;background:repeating-linear-gradient(0deg,#ad6935 0 2px,transparent 2px 20px),repeating-linear-gradient(65deg,transparent 0 6px,#a46c45 6px 8px,transparent 8px 15px);border-inline:1px solid #a46c45}
 .scaffolding::before{left:0}.scaffolding::after{right:0}
-.elevator-shaft{min-width:0;padding:9px 6px 14px;border:2px solid #455c60;border-radius:4px 4px 0 0;
+.elevator-shaft{display:flex;flex-direction:column;min-width:0;padding:9px 6px 14px;border:2px solid #455c60;border-radius:4px 4px 0 0;
   background:linear-gradient(90deg,transparent 23%,#ffffff30 23% 25%,transparent 25% 75%,#ffffff30 75% 77%,transparent 77%),repeating-linear-gradient(0deg,#344b50 0 33px,#41595c 33px 36px);color:#f0f5ee}
+.elevator-track{position:relative;flex:1;min-height:110px;margin-top:10px;border-top:1px dashed #688184}
+.elevator-cable{position:absolute;left:50%;top:0;width:2px;height:0;background:repeating-linear-gradient(180deg,#d2dfce 0 4px,#6f878a 4px 8px);transform:translateX(-50%);transition:height .45s cubic-bezier(.22,1,.36,1)}
+.elevator-car{position:absolute;left:3px;right:3px;top:0;padding:5px 4px;border:2px solid #8fb6b0;border-radius:4px;background:linear-gradient(180deg,#24393e,#1b2c31);color:#ffe6a1;text-align:center;font:700 11px/1.25 ui-monospace,Menlo,monospace;box-shadow:0 3px 8px #00000040;transition:transform .45s cubic-bezier(.22,1,.36,1)}
+.elevator-car.moving{border-color:#ffd966;box-shadow:0 0 10px #ffd96666}
+.elevator-car-door{margin-top:4px;height:13px;border:1px solid #6b898c;border-radius:2px;background:linear-gradient(90deg,#39555b 0 47%,#1a292d 47% 53%,#39555b 53% 100%);transition:background .2s}
+.elevator-car.arrived .elevator-car-door{background:linear-gradient(90deg,#39555b 0 18%,#fff2bd 18% 82%,#39555b 82% 100%)}
 .shaft-title{margin:0 0 10px;text-align:center;font-size:12px;line-height:1.5;word-break:keep-all}
 .shaft-title svg{display:block;margin:0 auto 3px;width:20px;height:16px;stroke:#d2dfce;fill:none;stroke-width:1.5}
 .flow-list{display:grid;gap:9px}
@@ -132,7 +138,7 @@ button:disabled{opacity:.55;cursor:not-allowed}
 .key-pane{width:10px;height:10px;border:1px solid #665d44;background:#ffd966}
 .key-pane.failed{border-color:#a44c39;background:linear-gradient(45deg,#352d2b 40%,#ffb3a1 40% 55%,#352d2b 55%)}
 @container(max-width:430px){.tower-site{--shaft:76px;--rail-gap:clamp(24px,var(--route-width),22cqi)}.elevator-shaft{padding-inline:3px}.group-toggle{gap:4px;padding-inline:5px}.floor-rooms{padding-inline:5px}.floor-level{min-width:24px}.room{padding:7px}}
-@media(prefers-reduced-motion:reduce){.arch-map button{transition:none}}
+@media(prefers-reduced-motion:reduce){.arch-map button,.elevator-car,.elevator-cable{transition:none}}
 
 .drawer-box{margin-top:16px}
 .drawer-box h3{margin:0 0 8px;font-size:14px}
@@ -485,16 +491,15 @@ function towerRoof(status, name){
     <span class="roof-status">${label}</span><div class="roof-structure">${structure}</div></div>`;
 }
 
-const lobbyRoles = new Set(['화면·입력','외부 연결','알림·자동화']);
 function towerFloors(units){
   const lobby = {key:'lobby', level:'1F', title:'로비 · 출입구', kind:'lobby', units:[]};
   const basement = {key:'basement', level:'B1', title:'지하 기반층 · 앱 프레임', kind:'basement', units:[]};
   const groups = new Map();
   for(const unit of units){
+    const group = unit.group.normalize('NFC');
     if(unit.role === '저장소') basement.units.push(unit);
-    else if(unit.kind === 'doors' || lobbyRoles.has(unit.role)) lobby.units.push(unit);
+    else if(unit.role === '화면·입력' || (unit.kind === 'doors' && (!group || group === '공통'))) lobby.units.push(unit);
     else{
-      const group = unit.group.normalize('NFC');
       if(!groups.has(group)) groups.set(group, []);
       groups.get(group).push(unit);
     }
@@ -626,7 +631,8 @@ function renderArchitecture(){
   archContent.innerHTML = `<div class="tower-site ${status}">${towerRoof(status,project_name)}
     <div class="tower-body">${status === 'fail'?'<div class="scaffolding" aria-hidden="true"></div>':''}
       <section class="elevator-shaft"><h3 class="shaft-title"><svg viewBox="0 0 20 16" aria-hidden="true"><path d="M5 14V2L1 6m4-4 4 4m6-4v12l-4-4m4 4 4-4"/></svg>엘리베이터 샤프트</h3>
-        <div class="flow-list">${flowNodes || '<p class="arch-empty">표시할 흐름이 없습니다.</p>'}</div></section>
+        <div class="flow-list">${flowNodes || '<p class="arch-empty">표시할 흐름이 없습니다.</p>'}</div>
+        <div class="elevator-track" aria-hidden="true"><div class="elevator-cable" id="elevatorCable"></div><div class="elevator-car" id="elevatorCar"><div id="elevatorLed">● 1F</div><div class="elevator-car-door"></div></div></div></section>
       <div class="tower-floors">${floors || '<p class="arch-empty">표시할 부품이 없습니다.</p>'}</div></div></div>`;
   if(focused){
     Array.from(archContent.querySelectorAll('button')).find(button=>
@@ -658,6 +664,52 @@ function drawArchitectureEdges(){
     const d = `M ${x1} ${y1} H ${rail} V ${y2-3-5*lane} H ${x2} V ${y2}`;
     return `<path class="arch-edge" data-from="${esc(from)}" data-to="${esc(to)}" d="${d}"/><circle class="route-end" cx="${x2}" cy="${y2}" r="3"/>`;
   }).join('');
+  updateElevator();
+}
+
+let lastElevatorY = null;
+let elevatorTimer = null;
+function updateElevator(){
+  const track = archContent.querySelector('.elevator-track');
+  const car = document.getElementById('elevatorCar');
+  const cable = document.getElementById('elevatorCable');
+  const led = document.getElementById('elevatorLed');
+  if(!track || !car || !cable || !led) return;
+  const target = archContent.querySelector('.room.selected')
+    || archContent.querySelector('.tower-floor.stopped')
+    || archContent.querySelector('.tower-floor.lobby')
+    || archContent.querySelector('.tower-floor');
+  if(!target) return;
+  const trackRect = track.getBoundingClientRect();
+  const targetRect = target.getBoundingClientRect();
+  const maxTravel = Math.max(0, trackRect.height - car.offsetHeight);
+  const rawY = targetRect.top + targetRect.height / 2 - trackRect.top - car.offsetHeight / 2;
+  const targetY = Math.round(Math.max(0, Math.min(maxTravel, rawY)));
+  const floor = target.closest('.tower-floor');
+  const level = floor?.querySelector('.floor-level')?.textContent || '1F';
+  const dir = lastElevatorY === null ? '●' : targetY < lastElevatorY - 2 ? '▲' : targetY > lastElevatorY + 2 ? '▼' : '●';
+  led.textContent = `${dir} ${level}`;
+  const fromY = lastElevatorY === null ? targetY : Math.min(maxTravel, lastElevatorY);
+  car.style.transition = 'none';
+  cable.style.transition = 'none';
+  car.style.transform = `translateY(${fromY}px)`;
+  cable.style.height = `${fromY}px`;
+  car.classList.remove('arrived');
+  car.classList.toggle('moving', Math.abs(targetY - fromY) > 2);
+  void car.offsetHeight;
+  requestAnimationFrame(()=>{
+    car.style.transition = '';
+    cable.style.transition = '';
+    car.style.transform = `translateY(${targetY}px)`;
+    cable.style.height = `${targetY}px`;
+  });
+  clearTimeout(elevatorTimer);
+  elevatorTimer = setTimeout(()=>{
+    car.classList.remove('moving');
+    car.classList.add('arrived');
+    led.textContent = `● ${level}`;
+  }, 460);
+  lastElevatorY = targetY;
 }
 if(typeof ResizeObserver === 'function') new ResizeObserver(drawArchitectureEdges).observe(archContent);
 else window.addEventListener('resize', drawArchitectureEdges);
