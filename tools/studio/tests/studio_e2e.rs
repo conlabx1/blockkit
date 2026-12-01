@@ -1385,3 +1385,38 @@ fn 직접_연_프로젝트_경로는_레지스트리에_저장되어_재시작_�
 
     fs::remove_dir_all(parent).unwrap();
 }
+
+#[test]
+fn 앱_프레임_파일을_읽고_새_흐름을_저장하며_허용_밖_경로는_거부한다() {
+    let dir = make_temp_dir("frame_edit");
+    write_workspace(&dir, "[workspace]");
+    fs::create_dir_all(dir.join("app/src")).unwrap();
+    fs::write(dir.join("app/src/main.rs"), "fn main() {}\n").unwrap();
+    fs::write(dir.join("check"), "echo '결과: 전부 통과'\n").unwrap();
+    let server = TestServer::new(&dir);
+
+    let (status, body) = send_http(&server, "POST", "/api/frame/read", Some(r#"{"rel":"app/src/main.rs"}"#));
+    assert_eq!(status, 200, "{body}");
+    let read_json: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(read_json["content"], "fn main() {}\n");
+
+    let save_flow = r#"{"rel":"app/src/flows/billing.rs","content":"pub fn run() {}\n","create_only":true}"#;
+    let (status, body) = send_http(&server, "POST", "/api/frame/save", Some(save_flow));
+    assert_eq!(status, 200, "{body}");
+    let save_json: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(save_json["state"]["snapshots"][0]["label"], "frame_save");
+    assert_eq!(fs::read_to_string(dir.join("app/src/flows/billing.rs")).unwrap(), "pub fn run() {}\n");
+
+    let dup_flow = r#"{"rel":"app/src/flows/billing.rs","content":"overwrite\n","create_only":true}"#;
+    assert_eq!(send_http(&server, "POST", "/api/frame/save", Some(dup_flow)).0, 400);
+    assert_eq!(fs::read_to_string(dir.join("app/src/flows/billing.rs")).unwrap(), "pub fn run() {}\n");
+    assert_eq!(send_http(&server, "POST", "/api/frame/save", Some(r#"{"rel":"app/src/main.rs"}"#)).0, 400);
+
+    for bad_rel in ["tools/check/src/main.rs", "../escape.rs", "app/src/flows/fn.rs", "app/src/flows/std.rs", "blocks/greet/src/lib.rs"] {
+        let payload = json!({ "rel": bad_rel, "content": "bad" }).to_string();
+        assert_eq!(send_http(&server, "POST", "/api/frame/save", Some(&payload)).0, 400, "{bad_rel}");
+        assert_eq!(send_http(&server, "POST", "/api/frame/read", Some(&payload)).0, 400, "{bad_rel}");
+    }
+
+    fs::remove_dir_all(dir).unwrap();
+}

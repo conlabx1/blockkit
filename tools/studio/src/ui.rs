@@ -262,6 +262,7 @@ details.raw-log pre{white-space:pre-wrap;background:#f5efe6;padding:8px;border-r
     <div class="col-head">
       <div class="tabs">
         <button class="tab active" data-tab="card">약속 카드</button>
+        <button class="tab" data-tab="frame">앱 프레임</button>
         <button class="tab" data-tab="run">실행해 보기</button>
         <button class="tab" data-tab="history">되돌리기 기록</button>
         <button class="tab" data-tab="harness">하네스 세팅</button>
@@ -297,6 +298,27 @@ details.raw-log pre{white-space:pre-wrap;background:#f5efe6;padding:8px;border-r
           <button type="button" class="soft" id="btnUnitPrompt" disabled>하네스 기능 지시서 복사</button>
           <button type="button" class="soft" id="btnRemoveUnit" disabled>이 부품 제거</button>
         </div>
+      </div>
+
+      <div id="panelFrame" style="display:none">
+        <p style="margin:0 0 8px;font-size:12.5px;color:var(--muted)">지하 기반층의 앱 조립 프레임(app/src/main.rs, app/src/flows/*.rs)을 직접 수정하거나 하네스 수정 지시서를 복사할 수 있습니다. 저장 전 자동 백업되며 바로 점검이 실행됩니다.</p>
+        <label class="field" for="frameSelect">편집할 프레임 파일</label>
+        <select id="frameSelect"></select>
+        <form id="newFlowForm" style="display:flex;gap:6px;margin-top:8px">
+          <input type="text" id="newFlowName" aria-label="새 조립 흐름 이름" placeholder="새 흐름 이름 예: billing" required>
+          <button type="submit" class="soft" style="flex:none">흐름 추가</button>
+        </form>
+        <label class="field" for="frameEditor">프레임 코드</label>
+        <textarea class="editor" id="frameEditor" style="min-height:200px;font-family:ui-monospace,Menlo,monospace"></textarea>
+        <div class="editor-actions">
+          <button type="button" class="primary" id="btnSaveFrame" style="flex:1" disabled>프레임 저장 & 점검</button>
+        </div>
+        <section class="tool-card">
+          <h3>하네스 프레임 수정 지시서</h3>
+          <label class="field" for="frameGoal">원하는 변경 내용</label>
+          <input type="text" id="frameGoal" placeholder="예: 새 정산 흐름을 main.rs에 연결해 줘">
+          <button type="button" class="soft" id="btnCopyFramePrompt">프레임 수정 지시서 복사</button>
+        </section>
       </div>
 
       <div id="panelRun" style="display:none">
@@ -425,6 +447,10 @@ function renderState(data){
     appState.cardDirty = false;
     runGeneration++;
     document.getElementById('runOut').textContent = '아직 실행하지 않았습니다.';
+    selectedFrameRel = 'app/src/main.rs';
+    frameLoaded = false;
+    btnSaveFrame.disabled = true;
+    document.getElementById('frameEditor').value = '';
   }
   appState.data = data;
   if(projectChanged) restoreNewUnitDraft();
@@ -433,6 +459,10 @@ function renderState(data){
   archRole.innerHTML = '<option value="">전체</option>' + roles.map(role=>`<option>${esc(role)}</option>`).join('');
   archRole.value = roles.includes(previousRole) ? previousRole : '';
   renderProjectSelect(data.projects, data.project_root, data.project_name);
+  renderFrameSelect(data.architecture?.flows || []);
+  if(projectChanged && document.getElementById('panelFrame').style.display === 'block'){
+    loadFrameFile(selectedFrameRel);
+  }
   document.getElementById('snapBadge').textContent = '저장 기록 ' + (data.snapshots||[]).length + '개';
   const chk = data.check || {};
   const banner = document.getElementById('statusBanner');
@@ -733,8 +763,7 @@ archContent.addEventListener('click', event=>{
     return;
   }
   if(button.dataset.frame === 'app'){
-    const firstFlow = appState.data.architecture.flows[0];
-    if(firstFlow){ selectFlow(firstFlow); switchTab('card'); }
+    switchTab('frame');
     return;
   }
   if(button.dataset.frame === 'check'){
@@ -1310,12 +1339,85 @@ window.addEventListener('storage', event=>{
   if(appState.data && (event.key === scenarioKey() || event.key === null)) renderScenarios();
 });
 
+let selectedFrameRel = 'app/src/main.rs';
+let frameLoaded = false;
+const frameSelect = document.getElementById('frameSelect');
+const frameEditor = document.getElementById('frameEditor');
+const btnSaveFrame = document.getElementById('btnSaveFrame');
+
+function renderFrameSelect(flows){
+  const files = ['app/src/main.rs', ...flows.map(f=>f.id).filter(id=>id !== 'app/src/main.rs')];
+  frameSelect.innerHTML = files.map(rel=>`<option value="${esc(rel)}">${esc(rel)}</option>`).join('');
+  if(!files.includes(selectedFrameRel)) selectedFrameRel = 'app/src/main.rs';
+  frameSelect.value = selectedFrameRel;
+}
+
+async function loadFrameFile(rel){
+  if(!rel) return;
+  const reqRoot = appState.data?.project_root || '';
+  selectedFrameRel = rel;
+  frameSelect.value = rel;
+  frameLoaded = false;
+  btnSaveFrame.disabled = true;
+  try{
+    const res = await api('/api/frame/read', {rel});
+    if(selectedFrameRel === rel && (appState.data?.project_root || '') === reqRoot){
+      frameEditor.value = res.content;
+      frameLoaded = true;
+      btnSaveFrame.disabled = false;
+    }
+  }catch(e){ toast(e.message); }
+}
+
+frameSelect.onchange = ()=> loadFrameFile(frameSelect.value);
+
+document.getElementById('newFlowForm').onsubmit = async e=>{
+  e.preventDefault();
+  const input = document.getElementById('newFlowName');
+  const name = input.value.trim();
+  if(!name) return;
+  const rel = `app/src/flows/${name}.rs`;
+  try{
+    const res = await api('/api/frame/save', {rel, content:'pub fn run() {}\n', create_only:true});
+    selectedFrameRel = rel;
+    input.value = '';
+    renderState(res.state);
+    await loadFrameFile(rel);
+    toast(rel + ' 흐름을 추가했습니다.');
+  }catch(err){ toast(err.message); }
+};
+
+btnSaveFrame.onclick = async ()=>{
+  if(!frameLoaded) return;
+  const rel = frameSelect.value || 'app/src/main.rs';
+  try{
+    const res = await api('/api/frame/save', {rel, content:frameEditor.value});
+    renderState(res.state);
+    toast('앱 프레임을 저장하고 점검했습니다.');
+  }catch(err){ toast(err.message); }
+};
+
+document.getElementById('btnCopyFramePrompt').onclick = async ()=>{
+  const rel = frameSelect.value || 'app/src/main.rs';
+  const goal = document.getElementById('frameGoal').value.trim() || '앱 조립 구조를 개선해 주세요.';
+  const prompt = [
+    '이 작업은 blockkit 기반 프로젝트의 지하 기반층(앱 조립 프레임) 수정입니다.',
+    `대상 파일: ${rel}`,
+    '규칙: 조립 파일(app/src/main.rs, app/src/flows/*.rs)에는 if/match 판단이나 직접 파일·네트워크 접근을 넣지 말고, 블록과 통로를 이어 주는 코드만 작성합니다.',
+    `요청 사항: ${goal}`,
+    '마지막에 ./check를 실행해 모든 점검을 통과시킵니다.'
+  ].join('\n\n');
+  await copyTextWithFallback(prompt, '프레임 수정 지시서를 복사했습니다.');
+};
+
 function switchTab(name){
   document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('active', x.dataset.tab===name));
   document.getElementById('panelCard').style.display = name==='card'?'block':'none';
+  document.getElementById('panelFrame').style.display = name==='frame'?'block':'none';
   document.getElementById('panelRun').style.display = name==='run'?'block':'none';
   document.getElementById('panelHistory').style.display = name==='history'?'block':'none';
   document.getElementById('panelHarness').style.display = name==='harness'?'block':'none';
+  if(name==='frame' && !frameLoaded) loadFrameFile(selectedFrameRel || 'app/src/main.rs');
 }
 
 document.querySelectorAll('.tab').forEach(t=>{

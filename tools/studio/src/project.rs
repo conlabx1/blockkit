@@ -214,6 +214,60 @@ pub fn write_card_file(root: &Path, unit_rel: &str, content: &str) -> Result<(),
     atomic_write(&root.join(card_rel), content).map_err(|e| format!("카드 저장 실패: {e}"))
 }
 
+fn is_rust_keyword(name: &str) -> bool {
+    matches!(
+        name,
+        "as" | "break" | "const" | "continue" | "crate" | "else" | "enum" | "extern"
+            | "false" | "fn" | "for" | "if" | "impl" | "in" | "let" | "loop"
+            | "match" | "mod" | "move" | "mut" | "pub" | "ref" | "return" | "self"
+            | "Self" | "static" | "struct" | "super" | "trait" | "true" | "type"
+            | "unsafe" | "use" | "where" | "while" | "async" | "await" | "dyn"
+            | "abstract" | "become" | "box" | "do" | "final" | "macro" | "override"
+            | "priv" | "typeof" | "unsized" | "virtual" | "yield" | "try"
+            | "std" | "core" | "alloc"
+    )
+}
+
+pub fn validate_frame_rel(rel: &str) -> Result<PathBuf, String> {
+    let parts = clean_rel_parts(rel)?;
+    match parts.as_slice() {
+        ["app", "src", "main.rs"] => Ok(PathBuf::from("app/src/main.rs")),
+        ["app", "src", "flows", file] => {
+            if let Some(name) = file.strip_suffix(".rs")
+                && validate_unit_name(name)
+                && !is_rust_keyword(name)
+            {
+                return Ok(PathBuf::from(format!("app/src/flows/{file}")));
+            }
+            Err("수정할 수 없는 앱 프레임 경로입니다. (app/src/main.rs 또는 app/src/flows/<이름>.rs만 허용)".into())
+        }
+        _ => Err("수정할 수 없는 앱 프레임 경로입니다. (app/src/main.rs 또는 app/src/flows/<이름>.rs만 허용)".into()),
+    }
+}
+
+pub fn read_frame_file(root: &Path, rel: &str) -> Result<String, String> {
+    let path = validate_frame_rel(rel)?;
+    ensure_no_symlink_along(root, &path)?;
+    let full = root.join(&path);
+    if !full.is_file() {
+        return Err(format!("프레임 파일을 찾을 수 없습니다: {rel}"));
+    }
+    fs::read_to_string(&full).map_err(|e| format!("프레임 읽기 실패: {e}"))
+}
+
+pub fn write_frame_file(root: &Path, rel: &str, content: &str, create_only: bool) -> Result<(), String> {
+    let path = validate_frame_rel(rel)?;
+    ensure_no_symlink_along(root, &path)?;
+    let full = root.join(&path);
+    if create_only && full.exists() {
+        return Err(format!("이미 있는 조립 흐름입니다: {rel}"));
+    }
+    if let Some(parent) = full.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("프레임 폴더 생성 실패: {e}"))?;
+    }
+    atomic_write(&full, content).map_err(|e| format!("프레임 저장 실패: {e}"))
+}
+
 fn default_role(kind: &str) -> &'static str {
     if kind == "doors" { "외부 연결" } else { "핵심 규칙" }
 }

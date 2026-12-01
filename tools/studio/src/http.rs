@@ -486,8 +486,8 @@ pub fn handle_http<S: Read + Write>(
                     context.switch_project(payload["path"].as_str().unwrap_or_default())
                 })
         }
-        ("POST", "/api/check" | "/api/run" | "/api/card/save" | "/api/catalog/add"
-            | "/api/unit/create" | "/api/unit/remove" | "/api/harness/setup" | "/api/undo") => {
+        ("POST", "/api/check" | "/api/run" | "/api/card/save" | "/api/frame/read" | "/api/frame/save"
+            | "/api/catalog/add" | "/api/unit/create" | "/api/unit/remove" | "/api/harness/setup" | "/api/undo") => {
             parse_json_body(&body).map_err(|e| (400, e)).and_then(|payload| {
                 context.with_project(root, |active_root, cache, saved| {
                     handle_project_action(active_root, &path, &payload, cache, saved)
@@ -579,6 +579,24 @@ fn handle_project_action(
             };
             save("card_save")?;
             project::write_card_file(root, unit_rel, &raw_card).map_err(|e| (400, e))?;
+        }
+        "/api/frame/read" => {
+            let rel = text("rel");
+            let content = project::read_frame_file(root, rel).map_err(|e| (400, e))?;
+            return Ok(json!({ "ok": true, "rel": rel, "content": content }));
+        }
+        "/api/frame/save" => {
+            let rel = text("rel");
+            let Some(content) = payload["content"].as_str() else {
+                return Err((400, "저장할 프레임 내용이 없습니다.".into()));
+            };
+            let create_only = payload["create_only"].as_bool().unwrap_or(false);
+            let path = project::validate_frame_rel(rel).map_err(|e| (400, e))?;
+            if create_only && root.join(&path).exists() {
+                return Err((400, format!("이미 있는 조립 흐름입니다: {rel}")));
+            }
+            save("frame_save")?;
+            project::write_frame_file(root, rel, content, create_only).map_err(|e| (400, e))?;
         }
         "/api/catalog/add" => {
             save("catalog_add")?;
