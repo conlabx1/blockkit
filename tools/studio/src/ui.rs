@@ -404,11 +404,19 @@ function projectId(){
   return appState.data?.project_root || appState.data?.project_name || 'default';
 }
 
+const studioToken = (()=>{
+  const fromUrl = new URLSearchParams(location.hash.slice(1)).get('token');
+  try{
+    if(fromUrl){ localStorage.setItem('blockkitStudioToken', fromUrl); return fromUrl; }
+    return localStorage.getItem('blockkitStudioToken') || '';
+  }catch(_){ return fromUrl || ''; }
+})();
+
 async function api(path, body){
   const payload = body !== undefined && path !== '/api/project/switch' && appState.data?.project_root && body.project_root === undefined
     ? {...body, project_root: appState.data.project_root}
     : body;
-  const opt = payload === undefined ? {method:'GET'} : {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)};
+  const opt = payload === undefined ? {method:'GET',headers:{'X-Studio-Token':studioToken}} : {method:'POST',headers:{'Content-Type':'application/json','X-Studio-Token':studioToken},body:JSON.stringify(payload)};
   const res = await fetch(path, opt);
   const json = await res.json();
   if(res.status === 409){

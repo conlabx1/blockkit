@@ -140,7 +140,8 @@ fn main() -> ExitCode {
         }
     };
 
-    let url = format!("http://127.0.0.1:{actual_port}");
+    let context = Arc::new(http::AppContext::with_registry(default_registry_path()));
+    let url = format!("http://127.0.0.1:{actual_port}/#token={}", context.token());
     println!("Blockkit 공방이 열렸습니다: {url}");
 
     if !no_open {
@@ -148,7 +149,6 @@ fn main() -> ExitCode {
     }
 
     let shared_root = Arc::new(root);
-    let context = Arc::new(http::AppContext::with_registry(default_registry_path()));
     let active = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
         let Ok(stream) = stream else {
