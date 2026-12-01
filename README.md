@@ -16,8 +16,11 @@ Blockkit is a Rust modular application framework with an automated 8-gate safety
 
 ## 지원 환경과 동작 방식
 
-- 지원 환경: macOS, Linux, Windows (`rust-toolchain.toml`에 맞춘 Rust 툴체인 필요)
-- 100% 로컬 동작: 공방 UI와 서버(`127.0.0.1:4173`)는 외부 CDN이나 클라우드 없이 로컬에서 동작합니다. 의존성 취약점 검사(`cargo audit`)만 네트워크를 사용하며, 오프라인일 때는 `--offline`으로 건너뛸 수 있습니다.
+- 지원 환경: macOS, Linux, Windows (`rustup` 필요, `rust-toolchain.toml`의 Rust 버전과 `clippy` 자동 적용)
+- 선택 준비물: 의존성 취약점 검사까지 모두 통과(종료 코드 0)하려면 `cargo install cargo-audit`를 한 번 실행하세요. 없으면 해당 항목만 미점검(종료 코드 2)으로 표시됩니다.
+- Windows 훅 안내: 공방(`studio.cmd`)과 점검(`check.cmd`)은 Windows 기본 터미널에서 바로 동작합니다. AI 하네스 훅(`.claude/settings.json`, `.agents/hooks.json`, `.codex/hooks.json`)을 함께 쓰려면 Git Bash(`sh`)가 필요합니다.
+- 로컬 동작: 첫 빌드 시 Rust 툴체인과 크레이트를 내려받습니다. 빌드 이후 공방 UI와 서버(기본 `127.0.0.1:4173`, 사용 중이면 빈 포트 자동 선택)는 외부 CDN이나 클라우드 없이 100% 로컬에서 동작하며, 의존성 취약점 검사(`cargo audit`)만 네트워크를 사용합니다(`--offline`으로 생략 가능).
+- 프로젝트 전환 주의: 공방에서 다른 프로젝트를 선택하면 해당 폴더의 `check` 스크립트가 실행되므로 신뢰할 수 있는 로컬 프로젝트만 열어 주세요.
 
 ## 빠른 시작
 
@@ -28,11 +31,16 @@ macOS / Linux:
 ./studio
 ```
 
-Windows (cmd / PowerShell):
+Windows (`cmd` / `PowerShell`):
 
 ```bat
 check.cmd
 studio.cmd
+```
+
+```powershell
+.\check.cmd
+.\studio.cmd
 ```
 
 자세한 사용법과 설계 규칙은 [사용법.md](사용법.md)를 참고하세요.

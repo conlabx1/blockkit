@@ -301,22 +301,20 @@ fn read_request_head(
             has_host = true;
         } else if key.eq_ignore_ascii_case("X-Studio-Token") {
             token_ok = Some(token_ok.is_none() && same_token(value, token));
-        } else if method == "POST" {
-            if key.eq_ignore_ascii_case("Origin") || key.eq_ignore_ascii_case("Referer") {
-                let origin = value.strip_prefix("http://").unwrap_or("");
-                let authority = if key.eq_ignore_ascii_case("Referer") {
-                    origin.split(['/', '?', '#']).next().unwrap_or("")
-                } else {
-                    origin
-                };
-                if !local_host(authority) {
-                    return Err((403, "외부 페이지의 요청을 허용하지 않습니다.".into()));
-                }
-            } else if key.eq_ignore_ascii_case("Content-Type") {
-                let mime = value.split(';').next().unwrap_or("").trim();
-                if !mime.eq_ignore_ascii_case("application/json") {
-                    return Err((415, "application/json 형식으로 보내 주세요.".into()));
-                }
+        } else if key.eq_ignore_ascii_case("Origin") || key.eq_ignore_ascii_case("Referer") {
+            let origin = value.strip_prefix("http://").unwrap_or("");
+            let authority = if key.eq_ignore_ascii_case("Referer") {
+                origin.split(['/', '?', '#']).next().unwrap_or("")
+            } else {
+                origin
+            };
+            if !local_host(authority) {
+                return Err((403, "외부 페이지의 요청을 허용하지 않습니다.".into()));
+            }
+        } else if method == "POST" && key.eq_ignore_ascii_case("Content-Type") {
+            let mime = value.split(';').next().unwrap_or("").trim();
+            if !mime.eq_ignore_ascii_case("application/json") {
+                return Err((415, "application/json 형식으로 보내 주세요.".into()));
             }
         }
     }

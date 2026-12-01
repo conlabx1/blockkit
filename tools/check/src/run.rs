@@ -9,11 +9,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 #[cfg(unix)]
-const PASSED_ON: [&str; 4] = ["PATH", "HOME", "TMPDIR", "LANG"];
+const PASSED_ON: [&str; 6] = ["PATH", "HOME", "TMPDIR", "LANG", "CARGO_HOME", "RUSTUP_HOME"];
 #[cfg(windows)]
-const PASSED_ON: [&str; 15] = [
+const PASSED_ON: [&str; 17] = [
     "PATH", "HOME", "USERPROFILE", "HOMEDRIVE", "HOMEPATH", "SYSTEMROOT", "SYSTEMDRIVE",
     "TEMP", "TMP", "APPDATA", "LOCALAPPDATA", "COMSPEC", "PATHEXT", "WINDIR", "LANG",
+    "CARGO_HOME", "RUSTUP_HOME",
 ];
 
 pub struct Done {
@@ -74,16 +75,19 @@ fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> thread::JoinHandle<Vec<u8
 mod tests {
     use super::*;
 
+    #[cfg(unix)]
     fn soon(millis: u64) -> Instant {
         Instant::now() + Duration::from_millis(millis)
     }
 
+    #[cfg(unix)]
     #[test]
     fn 출력과_종료_코드를_돌려준다() {
         let done = run("/bin/sh", &["-c", "printf 'a\\377b'; echo 오류 >&2; exit 3"], Path::new("/"), soon(5000)).ok().unwrap();
         assert_eq!((done.code, done.stdout.as_str(), done.stderr.as_str()), (Some(3), "a\u{fffd}b", "오류\n"));
     }
 
+    #[cfg(unix)]
     #[test]
     fn 환경_변수는_정해진_것만_넘긴다() {
         // 시험 도중에 환경 변수를 바꾸지 않으려고, cargo 가 시험에 늘 넘겨 주는 변수가 걸러지는지를 본다.
@@ -94,6 +98,7 @@ mod tests {
         assert!(names.iter().all(|name| PASSED_ON.contains(name)), "{names:?}");
     }
 
+    #[cfg(unix)]
     #[test]
     fn 시간을_넘기면_띄운_프로그램까지_멈춘다() {
         let started = Instant::now();

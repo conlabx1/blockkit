@@ -1508,3 +1508,21 @@ fn 실행마다_다른_토큰을_만들고_화면_파일에는_토큰을_넣지_
     assert!(!raw.contains(server.context.token()));
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn 외부_출처의_get_요청은_403으로_막는다() {
+    let dir = make_temp_dir("get_origin");
+    let server = TestServer::new(&dir);
+    for header in [
+        "Origin: https://evil.example\r\n",
+        "Referer: https://evil.example/page\r\n",
+    ] {
+        let req = format!(
+            "GET /api/state HTTP/1.1\r\nHost: {}\r\nX-Studio-Token: {}\r\n{header}\r\n",
+            server.addr,
+            server.context.token()
+        );
+        assert_eq!(parse_response(&server.exchange(&req)).0, 403);
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

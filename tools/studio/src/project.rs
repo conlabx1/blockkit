@@ -655,9 +655,10 @@ fn clean_command(program: &str, root: &Path) -> Command {
     let keys: &[&str] = &[
         "USERPROFILE", "HOME", "HOMEDRIVE", "HOMEPATH", "SYSTEMROOT", "SYSTEMDRIVE",
         "TEMP", "TMP", "APPDATA", "LOCALAPPDATA", "COMSPEC", "PATHEXT", "WINDIR", "LANG",
+        "CARGO_HOME", "RUSTUP_HOME",
     ];
     #[cfg(not(windows))]
-    let keys: &[&str] = &["HOME", "TMPDIR", "LANG"];
+    let keys: &[&str] = &["HOME", "TMPDIR", "LANG", "CARGO_HOME", "RUSTUP_HOME"];
     for key in keys {
         if let Some(val) = env::var_os(key) {
             cmd.env(key, val);

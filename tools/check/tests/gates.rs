@@ -7,6 +7,7 @@
 use serde_json::{Value, json};
 use std::fs;
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -127,6 +128,7 @@ fn temp_dir() -> PathBuf {
 fn script(path: &Path, text: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(path, text).unwrap();
+    #[cfg(unix)]
     fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
 }
 
@@ -846,6 +848,7 @@ fn 건너뛰는_폴더_이름으로_코드와_비밀_값을_숨길_수_없다() 
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn 프로젝트에_링크를_두면_실패한다() {
     let project = Project::new();

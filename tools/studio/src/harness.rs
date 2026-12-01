@@ -191,6 +191,36 @@ pub fn status(root: &Path) -> Value {
     Value::Array(items)
 }
 
+fn prune_harness_backups(base: &Path, keep: &str) {
+    let Ok(entries) = fs::read_dir(base) else {
+        return;
+    };
+    let mut dirs: Vec<(std::time::SystemTime, std::path::PathBuf)> = entries
+        .flatten()
+        .filter(|e| {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with("harness-")
+                && name != keep
+                && e.file_type().is_ok_and(|t| t.is_dir())
+        })
+        .map(|e| {
+            let modified = e
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            (modified, e.path())
+        })
+        .collect();
+    if dirs.len() < 20 {
+        return;
+    }
+    dirs.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    for (_, old) in &dirs[..dirs.len() - 19] {
+        let _ = fs::remove_dir_all(old);
+    }
+}
+
 pub fn apply(root: &Path, id: &str) -> Result<String, String> {
     let spec = SPECS
         .iter()
@@ -217,11 +247,12 @@ pub fn apply(root: &Path, id: &str) -> Result<String, String> {
             let base = root.join(base);
             fs::create_dir_all(&base).map_err(|e| format!("설정 백업 폴더 생성 실패: {e}"))?;
             let id = snapshot::unique_dir(&base, &format!("harness-{}", spec.id))?;
-            let backup = base.join(id).join(spec.file);
+            let backup = base.join(&id).join(spec.file);
             fs::create_dir_all(backup.parent().expect("하네스 설정 폴더"))
                 .and_then(|()| fs::copy(&target, &backup))
                 .and_then(|_| fs::File::options().write(true).open(&backup)?.sync_all())
                 .map_err(|e| format!("기존 설정 백업 실패: {e}"))?;
+            prune_harness_backups(&base, &id);
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Ok(_) => return Err("설정 경로가 일반 파일이 아닙니다.".into()),
@@ -229,4 +260,25 @@ pub fn apply(root: &Path, id: &str) -> Result<String, String> {
     }
     project::atomic_write(&target, &contents).map_err(|e| format!("설정 파일 저장 실패: {e}"))?;
     Ok(spec.name.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 하네스_백업_정리는_방금_만든_폴더를_지우지_않고_20개만_유지한다() {
+        let dir = std::env::temp_dir().join(format!("blockkit-harness-prune-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        for i in 1..=22 {
+            fs::create_dir(dir.join(format!("harness-claude-{i}"))).unwrap();
+        }
+        fs::create_dir(dir.join("harness-claude")).unwrap();
+        prune_harness_backups(&dir, "harness-claude");
+        assert!(dir.join("harness-claude").is_dir());
+        let remaining = fs::read_dir(&dir).unwrap().count();
+        assert_eq!(remaining, 20);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
