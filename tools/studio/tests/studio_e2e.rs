@@ -1526,3 +1526,31 @@ fn 외부_출처의_get_요청은_403으로_막는다() {
     }
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn 엘리베이터는_독립_세로_레인에서_숨은_층을_고르지_않고_끊김_없이_움직인다() {
+    let dir = make_temp_dir("elevator");
+    let server = TestServer::new(&dir);
+    let (status, served) = send_http(&server, "GET", "/", None);
+    assert_eq!(status, 200);
+    for html in [studio::ui::HTML, served.as_str()] {
+        assert!(html.contains(".elevator-shaft{display:grid;grid-template-columns:54px minmax(0,1fr)"));
+        assert!(html.contains(".shaft-controls{display:flex;flex-direction:column"));
+        let track = html.find("<section class=\"elevator-shaft\"><div class=\"elevator-track\"").expect("샤프트 첫 칸은 트랙");
+        let controls = html.find("<div class=\"shaft-controls\">").expect("흐름 컨트롤 칸");
+        assert!(track < controls);
+        assert!(html.contains("function resolveElevatorTarget()"));
+        assert!(html.contains("'.floor-rooms:not([hidden]) .room.selected:not(.frame-card)'"));
+        assert!(!html.contains("archContent.querySelector('.room.selected')"));
+        assert!(html.contains("new ResizeObserver(() => drawArchitectureEdges(false))"));
+        assert!(html.contains("window.addEventListener('resize', () => drawArchitectureEdges(false))"));
+        assert!(!html.contains("new ResizeObserver(drawArchitectureEdges)"));
+        assert!(html.contains("drawArchitectureEdges(true);"));
+        assert!(html.contains("resetElevatorState();"));
+        assert!(html.contains("elevatorState.selectedFrame === 'app'"));
+        assert!(html.contains("elevatorState.flowStopIndex = activeMapId === flow.id ? elevatorState.flowStopIndex + 1 : 0;"));
+        assert!(html.contains("elevatorState.raf1 = requestAnimationFrame(()=>{\n    elevatorState.raf1 = 0;\n    elevatorState.raf2 = requestAnimationFrame("));
+        assert!(html.contains("if(Math.abs(targetY - (elevatorState.targetY ?? targetY)) <= 2) return;"));
+    }
+    fs::remove_dir_all(dir).unwrap();
+}

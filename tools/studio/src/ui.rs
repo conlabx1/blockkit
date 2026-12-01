@@ -53,7 +53,7 @@ button:disabled{opacity:.55;cursor:not-allowed}
 .arch-controls .search-field{flex:1 1 150px}
 .arch-controls input,.arch-controls select{border:1px solid var(--line);border-radius:7px;padding:7px 9px;background:#fff;color:var(--ink);font:inherit;font-size:13px;height:34px}
 .arch-controls button{font-size:12px;padding:7px 9px;height:34px}
-.arch-map{--shaft:clamp(78px,21%,148px);--rail-gap:clamp(14px,3%,24px);--steel:#425d61;--route:#006f73;
+.arch-map{--shaft:clamp(132px,24%,196px);--rail-gap:clamp(14px,3%,24px);--steel:#425d61;--route:#006f73;
   position:relative;isolation:isolate;container-type:inline-size;border:1px solid #a9b6af;border-radius:10px;background:#e6ebe4;overflow:hidden}
 .tower-site{position:relative;padding:0 clamp(10px,3%,26px) 15px;background:linear-gradient(#ccddd9,#f0ead9 165px,#e6ebe4 100%)}
 .tower-site.pass{background:linear-gradient(#192e3a,#405a61 110px,#dee5dd 265px,#e6ebe4)}
@@ -76,11 +76,12 @@ button:disabled{opacity:.55;cursor:not-allowed}
 .scaffolding{position:absolute;inset:0 -7px;width:auto;pointer-events:none;border-inline:2px solid #ad6935}
 .scaffolding::before,.scaffolding::after{content:"";position:absolute;inset-block:0;width:6px;background:repeating-linear-gradient(0deg,#ad6935 0 2px,transparent 2px 20px),repeating-linear-gradient(65deg,transparent 0 6px,#a46c45 6px 8px,transparent 8px 15px);border-inline:1px solid #a46c45}
 .scaffolding::before{left:0}.scaffolding::after{right:0}
-.elevator-shaft{display:flex;flex-direction:column;min-width:0;padding:9px 6px 14px;border:2px solid #455c60;border-radius:4px 4px 0 0;
-  background:linear-gradient(90deg,transparent 23%,#ffffff30 23% 25%,transparent 25% 75%,#ffffff30 75% 77%,transparent 77%),repeating-linear-gradient(0deg,#344b50 0 33px,#41595c 33px 36px);color:#f0f5ee}
-.elevator-track{position:relative;flex:1;min-height:110px;margin-top:10px;border-top:1px dashed #688184}
+.elevator-shaft{display:grid;grid-template-columns:54px minmax(0,1fr);gap:6px;align-items:stretch;min-width:0;padding:6px;border:2px solid #455c60;border-radius:4px 4px 0 0;background:#2f4449;color:#f0f5ee}
+.elevator-track{position:relative;min-height:110px;border:1px solid #526b6f;border-radius:3px;background:linear-gradient(90deg,transparent 23%,#ffffff30 23% 25%,transparent 25% 75%,#ffffff30 75% 77%,transparent 77%),repeating-linear-gradient(0deg,#344b50 0 33px,#41595c 33px 36px)}
+.shaft-controls{display:flex;flex-direction:column;min-width:0;padding:3px 0 8px}
 .elevator-cable{position:absolute;left:50%;top:0;width:2px;height:0;background:repeating-linear-gradient(180deg,#d2dfce 0 4px,#6f878a 4px 8px);transform:translateX(-50%);transition:height .45s cubic-bezier(.22,1,.36,1)}
-.elevator-car{position:absolute;left:3px;right:3px;top:0;padding:5px 4px;border:2px solid #8fb6b0;border-radius:4px;background:linear-gradient(180deg,#24393e,#1b2c31);color:#ffe6a1;text-align:center;font:700 11px/1.25 ui-monospace,Menlo,monospace;box-shadow:0 3px 8px #00000040;transition:transform .45s cubic-bezier(.22,1,.36,1)}
+.elevator-car{position:absolute;left:2px;right:2px;top:0;padding:5px 4px;border:2px solid #8fb6b0;border-radius:4px;background:linear-gradient(180deg,#24393e,#1b2c31);color:#ffe6a1;text-align:center;font:700 11px/1.25 ui-monospace,Menlo,monospace;box-shadow:0 3px 8px #00000040;transition:transform .45s cubic-bezier(.22,1,.36,1)}
+#elevatorLed{white-space:nowrap;font-size:10px}
 .elevator-car.moving{border-color:#ffd966;box-shadow:0 0 10px #ffd96666}
 .elevator-car-door{margin-top:4px;height:13px;border:1px solid #6b898c;border-radius:2px;background:linear-gradient(90deg,#39555b 0 47%,#1a292d 47% 53%,#39555b 53% 100%);transition:background .2s}
 .elevator-car.arrived .elevator-car-door{background:linear-gradient(90deg,#39555b 0 18%,#fff2bd 18% 82%,#39555b 82% 100%)}
@@ -121,13 +122,13 @@ button:disabled{opacity:.55;cursor:not-allowed}
 .rule-window::before{content:"";width:8px;height:10px;border:1px solid currentColor;background:linear-gradient(90deg,transparent 43%,currentColor 43% 57%,transparent 57%),linear-gradient(transparent 43%,currentColor 43% 57%,transparent 57%)}
 .rule-window.fail{background:#352d2b;color:#ffb3a1;border-color:#a44c39;box-shadow:none}
 .rule-window.fail::before{background:linear-gradient(45deg,transparent 40%,currentColor 40% 58%,transparent 58%)}
+.room.frame-card{background:#eef2ef;border:1px solid #687b76}
 .room.selected,.room.neighbor{border-color:#187776;background-color:#fff6d6;box-shadow:inset 0 0 0 1px #187776,0 0 9px #ffe39177}
 .room.has-issue{border:3px solid transparent;background-image:linear-gradient(#fff4ec,#fff4ec),repeating-linear-gradient(135deg,#783727 0 5px,#ffd3a3 5px 10px);background-origin:border-box;background-clip:padding-box,border-box}
 .room.dimmed{opacity:.6}
 .arch-node:hover,.group-toggle:hover{filter:brightness(.96)}
 .arch-node:focus-visible,.group-toggle:focus-visible{outline:3px solid #096197;outline-offset:1px;z-index:2}
 .arch-empty{margin:0;padding:8px;font-size:12px;line-height:1.5;overflow-wrap:anywhere}
-.room.frame-card{background:#eef2ef;border:1px solid #687b76}
 .frame-badge{padding:2px 6px;border-radius:3px;font-size:11px;font-weight:700;background:#d6e9d9;color:#244e44}
 .frame-badge.warn{background:#ffdc75;color:#59440b}
 .arch-edges{position:absolute;inset:0;width:100%;height:100%;z-index:1;pointer-events:none}
@@ -137,7 +138,7 @@ button:disabled{opacity:.55;cursor:not-allowed}
 .tower-key span{display:inline-flex;align-items:center;gap:4px}
 .key-pane{width:10px;height:10px;border:1px solid #665d44;background:#ffd966}
 .key-pane.failed{border-color:#a44c39;background:linear-gradient(45deg,#352d2b 40%,#ffb3a1 40% 55%,#352d2b 55%)}
-@container(max-width:430px){.tower-site{--shaft:76px;--rail-gap:clamp(24px,var(--route-width),22cqi)}.elevator-shaft{padding-inline:3px}.group-toggle{gap:4px;padding-inline:5px}.floor-rooms{padding-inline:5px}.floor-level{min-width:24px}.room{padding:7px}}
+@container(max-width:430px){.tower-site{--shaft:114px;--rail-gap:clamp(24px,var(--route-width),22cqi)}.elevator-shaft{grid-template-columns:44px minmax(0,1fr);gap:4px;padding:4px}.group-toggle{gap:4px;padding-inline:5px}.floor-rooms{padding-inline:5px}.floor-level{min-width:24px}.room{padding:7px}}
 @media(prefers-reduced-motion:reduce){.arch-map button,.elevator-car,.elevator-cable{transition:none}}
 
 .drawer-box{margin-top:16px}
@@ -446,6 +447,7 @@ function renderProjectSelect(projects, currentRoot, fallbackName){
 function renderState(data){
   const projectChanged = appState.data?.project_root !== data.project_root || appState.data?.project_name !== data.project_name;
   if(projectChanged){
+    resetElevatorState();
     activeMapId = '';
     collapsedGroups.clear();
     archSearch.value = '';
@@ -574,7 +576,8 @@ function frameCards(architecture, check, appIssues, problemsOnly, archRoleValue,
   const cards = [];
   if((!problemsOnly || appIssues.length > 0) && matches('app 조립 프레임 main.rs 지하 기반층 b1')){
     const badge = appIssues.length ? issueBadge(appIssues) : '<span class="frame-badge">조립 정상</span>';
-    cards.push(`<button type="button" data-frame="app" class="arch-node room frame-card${appIssues.length?' has-issue':''}">
+    const appSelected = elevatorState.selectedFrame === 'app';
+    cards.push(`<button type="button" data-frame="app" class="arch-node room frame-card${appSelected?' selected':''}${appIssues.length?' has-issue':''}" aria-pressed="${appSelected}">
       <strong class="room-title">app 조립 프레임</strong>
       <span class="room-meta"><span class="unit-rel">app/src/main.rs</span><span class="role-badge">흐름 ${architecture.flows.length}개</span></span>
       ${badge}</button>`);
@@ -589,7 +592,8 @@ function frameCards(architecture, check, appIssues, problemsOnly, archRoleValue,
       : skipCount
         ? `<span class="frame-badge warn">대기 ${skipCount}건</span>`
         : '<span class="frame-badge">전체 통과</span>';
-    cards.push(`<button type="button" data-frame="check" class="arch-node room frame-card${failCount?' has-issue':''}">
+    const checkSelected = elevatorState.selectedFrame === 'check';
+    cards.push(`<button type="button" data-frame="check" class="arch-node room frame-card${checkSelected?' selected':''}${failCount?' has-issue':''}" aria-pressed="${checkSelected}">
       <strong class="room-title">안전 틀 · 점검 관문</strong>
       <span class="room-meta"><span class="unit-rel">tools/check</span><span class="role-badge">관문 ${okCount}/${gates.length}</span></span>
       ${statusBadge}</button>`);
@@ -666,21 +670,26 @@ function renderArchitecture(){
   const status = check.status === 'pass' || check.status === 'fail' ? check.status : 'skip';
   const routeCount = activeFlow ? 1 : visibleFlows.filter(flow=>flow.uses.includes(activeMapId)).length;
   archContent.style.setProperty('--route-width', (routeCount+1)*6+'px');
+  if(elevatorState.moving){
+    const oldTrack = archContent.querySelector('.elevator-track');
+    const oldCar = document.getElementById('elevatorCar');
+    const currentY = oldTrack && oldCar ? oldCar.getBoundingClientRect().top - oldTrack.getBoundingClientRect().top - (oldTrack.clientTop || 0) : NaN;
+    if(Number.isFinite(currentY)) elevatorState.y = currentY;
+  }
   archContent.innerHTML = `<div class="tower-site ${status}">${towerRoof(status,project_name)}
     <div class="tower-body">${status === 'fail'?'<div class="scaffolding" aria-hidden="true"></div>':''}
-      <section class="elevator-shaft"><h3 class="shaft-title"><svg viewBox="0 0 20 16" aria-hidden="true"><path d="M5 14V2L1 6m4-4 4 4m6-4v12l-4-4m4 4 4-4"/></svg>엘리베이터 샤프트</h3>
-        <div class="flow-list">${flowNodes || '<p class="arch-empty">표시할 흐름이 없습니다.</p>'}</div>
-        <div class="elevator-track" aria-hidden="true"><div class="elevator-cable" id="elevatorCable"></div><div class="elevator-car" id="elevatorCar"><div id="elevatorLed">● 1F</div><div class="elevator-car-door"></div></div></div></section>
+      <section class="elevator-shaft"><div class="elevator-track" aria-hidden="true"><div class="elevator-cable" id="elevatorCable"></div><div class="elevator-car" id="elevatorCar"><div id="elevatorLed">● 1F</div><div class="elevator-car-door"></div></div></div>
+        <div class="shaft-controls"><h3 class="shaft-title"><svg viewBox="0 0 20 16" aria-hidden="true"><path d="M5 14V2L1 6m4-4 4 4m6-4v12l-4-4m4 4 4-4"/></svg>엘리베이터 샤프트</h3><div class="flow-list">${flowNodes || '<p class="arch-empty">표시할 흐름이 없습니다.</p>'}</div></div></section>
       <div class="tower-floors">${floors || '<p class="arch-empty">표시할 부품이 없습니다.</p>'}</div></div></div>`;
   if(focused){
     Array.from(archContent.querySelectorAll('button')).find(button=>
       focused.node ? button.dataset.node === focused.node : button.dataset.group === focused.group
     )?.focus({preventScroll:true});
   }
-  drawArchitectureEdges();
+  drawArchitectureEdges(true);
 }
 
-function drawArchitectureEdges(){
+function drawArchitectureEdges(animate = false){
   if(!appState.data) return;
   const origin = archEdges.getBoundingClientRect();
   const nodes = new Map();
@@ -702,55 +711,119 @@ function drawArchitectureEdges(){
     const d = `M ${x1} ${y1} H ${rail} V ${y2-3-5*lane} H ${x2} V ${y2}`;
     return `<path class="arch-edge" data-from="${esc(from)}" data-to="${esc(to)}" d="${d}"/><circle class="route-end" cx="${x2}" cy="${y2}" r="3"/>`;
   }).join('');
-  updateElevator();
+  updateElevator(animate);
 }
 
-let lastElevatorY = null;
-let elevatorTimer = null;
-function updateElevator(){
+const elevatorState = { y: null, targetY: null, level: '1F', moving: false, raf1: 0, raf2: 0, timer: null, selectedFrame: '', flowStopIndex: 0 };
+function resetElevatorState(){
+  cancelAnimationFrame(elevatorState.raf1);
+  cancelAnimationFrame(elevatorState.raf2);
+  clearTimeout(elevatorState.timer);
+  Object.assign(elevatorState, { y: null, targetY: null, level: '1F', moving: false, raf1: 0, raf2: 0, timer: null, selectedFrame: '', flowStopIndex: 0 });
+}
+function resolveElevatorTarget(){
+  const room = archContent.querySelector('.floor-rooms:not([hidden]) .room.selected:not(.frame-card)');
+  if(room) return room;
+  const hiddenHeading = archContent.querySelector('.floor-rooms[hidden] .room.selected')?.closest('.tower-floor')?.querySelector('.floor-heading');
+  if(hiddenHeading) return hiddenHeading;
+  if(elevatorState.selectedFrame){
+    const frame = archContent.querySelector(`.floor-rooms:not([hidden]) [data-frame="${elevatorState.selectedFrame}"]`) || archContent.querySelector('.tower-floor.basement .floor-heading');
+    if(frame) return frame;
+  }
+  const stoppedFloors = Array.from(archContent.querySelectorAll('.tower-floor.stopped'));
+  if(stoppedFloors.length){
+    const floor = stoppedFloors[elevatorState.flowStopIndex % stoppedFloors.length];
+    return floor.querySelector('.floor-rooms:not([hidden]) .room.neighbor') || floor.querySelector('.floor-heading') || floor;
+  }
+  return archContent.querySelector('.tower-floor.lobby .floor-heading') || archContent.querySelector('.tower-floor.lobby')
+    || archContent.querySelector('.tower-floor .floor-heading') || archContent.querySelector('.tower-floor');
+}
+function updateElevator(animate = true){
   const track = archContent.querySelector('.elevator-track');
   const car = document.getElementById('elevatorCar');
   const cable = document.getElementById('elevatorCable');
   const led = document.getElementById('elevatorLed');
-  if(!track || !car || !cable || !led) return;
-  const target = archContent.querySelector('.room.selected')
-    || archContent.querySelector('.tower-floor.stopped')
-    || archContent.querySelector('.tower-floor.lobby')
-    || archContent.querySelector('.tower-floor');
-  if(!target) return;
+  const target = resolveElevatorTarget();
+  if(!track || !car || !cable || !led || !target) return;
   const trackRect = track.getBoundingClientRect();
   const targetRect = target.getBoundingClientRect();
+  if(trackRect.height <= 0 || targetRect.height <= 0) return;
   const maxTravel = Math.max(0, trackRect.height - car.offsetHeight);
   const rawY = targetRect.top + targetRect.height / 2 - trackRect.top - car.offsetHeight / 2;
   const targetY = Math.round(Math.max(0, Math.min(maxTravel, rawY)));
-  const floor = target.closest('.tower-floor');
-  const level = floor?.querySelector('.floor-level')?.textContent || '1F';
-  const dir = lastElevatorY === null ? '●' : targetY < lastElevatorY - 2 ? '▲' : targetY > lastElevatorY + 2 ? '▼' : '●';
-  led.textContent = `${dir} ${level}`;
-  const fromY = lastElevatorY === null ? targetY : Math.min(maxTravel, lastElevatorY);
+  const level = target.closest('.tower-floor')?.querySelector('.floor-level')?.textContent || '1F';
+  const reducedMotion = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if(!animate && elevatorState.moving){
+    if(Math.abs(targetY - (elevatorState.targetY ?? targetY)) <= 2) return;
+    elevatorState.targetY = targetY;
+    elevatorState.level = level;
+    const dir = targetY < (elevatorState.y ?? targetY) ? '▲' : targetY > (elevatorState.y ?? targetY) ? '▼' : '●';
+    led.textContent = `${dir} ${level}`;
+    if(elevatorState.raf1 === 0 && elevatorState.raf2 === 0){
+      car.style.transform = `translateY(${targetY}px)`;
+      cable.style.height = `${targetY}px`;
+      elevatorState.y = targetY;
+    }
+    return;
+  }
+  cancelAnimationFrame(elevatorState.raf1);
+  cancelAnimationFrame(elevatorState.raf2);
+  clearTimeout(elevatorState.timer);
+  elevatorState.raf1 = 0;
+  elevatorState.raf2 = 0;
+  elevatorState.timer = null;
+  const fromY = elevatorState.y === null ? targetY : Math.round(Math.max(0, Math.min(maxTravel, elevatorState.y)));
+  if(!animate || reducedMotion || Math.abs(targetY - fromY) <= 2){
+    car.style.transition = 'none';
+    cable.style.transition = 'none';
+    car.style.transform = `translateY(${targetY}px)`;
+    cable.style.height = `${targetY}px`;
+    car.classList.remove('moving');
+    car.classList.add('arrived');
+    led.textContent = `● ${level}`;
+    elevatorState.y = targetY;
+    elevatorState.targetY = targetY;
+    elevatorState.level = level;
+    elevatorState.moving = false;
+    return;
+  }
+  const dir = targetY < fromY ? '▲' : '▼';
   car.style.transition = 'none';
   cable.style.transition = 'none';
   car.style.transform = `translateY(${fromY}px)`;
   cable.style.height = `${fromY}px`;
   car.classList.remove('arrived');
-  car.classList.toggle('moving', Math.abs(targetY - fromY) > 2);
+  car.classList.add('moving');
+  led.textContent = `${dir} ${level}`;
+  elevatorState.targetY = targetY;
+  elevatorState.level = level;
+  elevatorState.moving = true;
   void car.offsetHeight;
-  requestAnimationFrame(()=>{
-    car.style.transition = '';
-    cable.style.transition = '';
-    car.style.transform = `translateY(${targetY}px)`;
-    cable.style.height = `${targetY}px`;
+  elevatorState.raf1 = requestAnimationFrame(()=>{
+    elevatorState.raf1 = 0;
+    elevatorState.raf2 = requestAnimationFrame(()=>{
+      elevatorState.raf2 = 0;
+      car.style.transition = '';
+      cable.style.transition = '';
+      const finalY = elevatorState.targetY ?? targetY;
+      car.style.transform = `translateY(${finalY}px)`;
+      cable.style.height = `${finalY}px`;
+      elevatorState.y = finalY;
+    });
   });
-  clearTimeout(elevatorTimer);
-  elevatorTimer = setTimeout(()=>{
+  elevatorState.timer = setTimeout(()=>{
+    elevatorState.timer = null;
+    const finalY = elevatorState.targetY ?? targetY;
+    const finalLevel = elevatorState.level || level;
+    elevatorState.y = finalY;
+    elevatorState.moving = false;
     car.classList.remove('moving');
     car.classList.add('arrived');
-    led.textContent = `● ${level}`;
-  }, 460);
-  lastElevatorY = targetY;
+    led.textContent = `● ${finalLevel}`;
+  }, 480);
 }
-if(typeof ResizeObserver === 'function') new ResizeObserver(drawArchitectureEdges).observe(archContent);
-else window.addEventListener('resize', drawArchitectureEdges);
+if(typeof ResizeObserver === 'function') new ResizeObserver(() => drawArchitectureEdges(false)).observe(archContent);
+else window.addEventListener('resize', () => drawArchitectureEdges(false));
 
 function selectFlow(flow){
   const visibleIds = new Set(Array.from(archContent.querySelectorAll('[data-node]'),node=>node.dataset.node));
@@ -771,10 +844,20 @@ archContent.addEventListener('click', event=>{
     return;
   }
   if(button.dataset.frame === 'app'){
+    elevatorState.selectedFrame = 'app';
+    elevatorState.flowStopIndex = 0;
+    activeMapId = '';
+    collapsedGroups.delete('basement');
+    renderArchitecture();
     switchTab('frame');
     return;
   }
   if(button.dataset.frame === 'check'){
+    elevatorState.selectedFrame = 'check';
+    elevatorState.flowStopIndex = 0;
+    activeMapId = '';
+    collapsedGroups.delete('basement');
+    renderArchitecture();
     const raw = document.querySelector('details.raw-log');
     if(raw){ raw.open = true; raw.scrollIntoView({behavior:'smooth', block:'nearest'}); }
     return;
@@ -782,6 +865,8 @@ archContent.addEventListener('click', event=>{
   const id = button.dataset.node;
   const flow = appState.data.architecture.flows.find(flow=>flow.id === id);
   if(flow){
+    elevatorState.selectedFrame = '';
+    elevatorState.flowStopIndex = activeMapId === flow.id ? elevatorState.flowStopIndex + 1 : 0;
     const stops = new Set(flow.uses);
     for(const floor of towerFloors(appState.data.units)){
       if(floor.units.some(unit=>stops.has(unit.rel))) collapsedGroups.delete(floor.key);
@@ -893,6 +978,10 @@ function renderUnitSelect(units){
 }
 
 function selectUnit(rel, nodeId=rel){
+  if(nodeId === rel){
+    elevatorState.selectedFrame = '';
+    elevatorState.flowStopIndex = 0;
+  }
   if(rel !== appState.selectedRel){
     appState.selectedRel = rel;
     appState.cardDirty = false;
@@ -1015,10 +1104,10 @@ function refreshCardIssues(rel){
   });
 }
 
-async function copyPrompt(text){
+async function copyPrompt(text, message = '지시서를 클립보드에 복사했습니다.'){
   try{
     await navigator.clipboard.writeText(text);
-    toast('지시서를 클립보드에 복사했습니다.');
+    toast(message);
   }catch{
     const field = document.getElementById('copyText');
     field.value = text;
@@ -1421,7 +1510,7 @@ document.getElementById('btnCopyFramePrompt').onclick = async ()=>{
     `요청 사항: ${goal}`,
     '마지막에 ./check를 실행해 모든 점검을 통과시킵니다.'
   ].join('\n\n');
-  await copyTextWithFallback(prompt, '프레임 수정 지시서를 복사했습니다.');
+  await copyPrompt(prompt, '프레임 수정 지시서를 복사했습니다.');
 };
 
 function switchTab(name){
