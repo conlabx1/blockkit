@@ -17,6 +17,7 @@ const SQUEEZERS: [&str; 10] = ["gzip", "gunzip", "bzip2", "bunzip2", "xz", "unxz
 const FETCHERS: [&str; 2] = ["curl", "wget"];
 const FINDERS: [&str; 2] = ["find", "gfind"];
 const FIND_WRITES: [&str; 9] = ["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"];
+const FIND_RUNS: [&str; 4] = ["-exec", "-execdir", "-ok", "-okdir"];
 const FIND_NAMES: [&str; 6] = ["-name", "-iname", "-path", "-ipath", "-regex", "-iregex"];
 const FIND_LINKS: [&str; 3] = ["-H", "-L", "-P"];
 const SAVES: [&str; 8] = ["--output", "--dump-header", "--cookie-jar", "--trace", "--stderr", "--directory-prefix", "--append-output", "--save-cookies"];
@@ -566,7 +567,12 @@ impl Guard {
             let mut previous = String::new();
             let mut eval_args: Vec<String> = Vec::new();
             let mut rootless = None;
+            let mut outer = None;
             let finding = segment.iter().any(|(word, _)| FIND_WRITES.contains(&word.as_str()));
+            let climbing = segment.iter().any(|(word, _)| word == "-execdir" || word == "-okdir") && segment.iter().any(|(word, _)| word.contains(".."));
+            if finding && (climbing || segment.iter().any(|(word, _)| word.starts_with("-files0-from"))) {
+                return Some("시작하거나 실행할 폴더를 알 수 없는 find".to_string());
+            }
             let saves = segment.iter().any(|(word, _)| SAVES.iter().any(|head| long(word, head)) && word.split('=').next() != Some("--cookie") || word.starts_with('-') && !word.starts_with("--") && word.contains(SAVE_LETTERS));
             let sorting = segment.iter().any(|(word, _)| word.starts_with(['-', '$', '`', '{']));
             let named = segment.iter().any(|(word, _)| long(word, "--output-document") || short(word, WGET_TAKERS) == Some('O'));
@@ -604,7 +610,8 @@ impl Guard {
                     })
                     .collect();
                 let assignment = program.is_none() && word.split_once('=').is_some_and(|(name, _)| !name.is_empty() && name.chars().all(|letter| letter.is_ascii_alphanumeric() || letter == '_'));
-                let prefixed = (open || program.as_deref().is_some_and(|name| PREFIXES.contains(&name))) && !word.starts_with('-') && !word.contains('=');
+                let ran = program.as_deref().is_some_and(|name| FINDERS.contains(&name)) && FIND_RUNS.contains(&previous.as_str());
+                let prefixed = (open || ran || program.as_deref().is_some_and(|name| PREFIXES.contains(&name))) && !word.starts_with('-') && !word.contains('=');
                 let first = (program.is_none() && !assignment) || prefixed;
                 let name = program.as_deref().unwrap_or_default();
                 let finder = FINDERS.contains(&name) && finding;
@@ -668,6 +675,10 @@ impl Guard {
                 let read = !quoted || interpreter;
                 if first {
                     open = (open || PREFIXES.contains(&name)) && (previous.starts_with('-') || word.starts_with(|letter: char| letter.is_ascii_digit()));
+                    if ran {
+                        outer = program.take();
+                        writer = false;
+                    }
                     program = parts.first().map(|part| part.rsplit('/').next().unwrap_or(part).to_string());
                     writer |= program.as_deref().is_some_and(|name| name.contains(['$', '`', '(']));
                 }
@@ -712,6 +723,9 @@ impl Guard {
                     if found.is_some() {
                         return found;
                     }
+                }
+                if (word == ";" || word == "+") && outer.is_some() {
+                    program = outer.take();
                 }
                 previous = word;
             }
@@ -843,7 +857,7 @@ impl Guard {
 }
 
 pub fn reply(harness: &str, path: &str) -> String {
-    let reason = if ["너무 많이 펼쳐지는 중괄호", "curl -K 설정 파일이 정하는 저장 위치", "wget -e 설정이 정하는 저장 위치", "eval 안의 폴더 이동", "너무 깊게 겹친 명령", "판단할 수 없는 # 주석", "따라갈 수 없을 만큼 많은 폴더 이동", "명령 중간의 괄호", "읽지 못한 도구 호출", "확인할 경로가 너무 많은 명령", "판단할 수 없는 명령 치환"].contains(&path) {
+    let reason = if ["너무 많이 펼쳐지는 중괄호", "curl -K 설정 파일이 정하는 저장 위치", "wget -e 설정이 정하는 저장 위치", "eval 안의 폴더 이동", "너무 깊게 겹친 명령", "판단할 수 없는 # 주석", "따라갈 수 없을 만큼 많은 폴더 이동", "명령 중간의 괄호", "읽지 못한 도구 호출", "확인할 경로가 너무 많은 명령", "판단할 수 없는 명령 치환", "시작하거나 실행할 폴더를 알 수 없는 find"].contains(&path) {
         format!("blockkit 지킴이가 이 명령을 막았습니다({path}). 점검은 ./check 로만 돌리고, 틀을 바꿔야 하면 주인에게 알리십시오.")
     } else {
         let path = if path.is_empty() { "프로젝트 맨 위 폴더" } else { path };
@@ -1414,6 +1428,17 @@ mod tests {
             "gfind tools -delete",
             "sh -c 'find tools -type f -delete'",
             "find blocks -name x -exec rm check \\;",
+            "find blocks -exec sh -c 'rm -rf tools' \\;",
+            "find blocks -execdir sh -c 'rm -rf tools' \\;",
+            "find blocks -ok sh -c 'rm -rf tools' \\;",
+            "find blocks -okdir sh -c 'rm -rf tools' \\;",
+            "find blocks -maxdepth 0 -exec python3 -c \"open('check','w')\" \\;",
+            "find /tmp -maxdepth 0 -exec touch -name check \\;",
+            "find blocks -exec true \\; -fprint check",
+            "find blocks -exec true {} + -fprint check",
+            "find blocks -execdir rm -rf ../../tools \\;",
+            "find blocks -okdir sh -c 'cd ../.. && rm -rf tools' \\;",
+            "cd blocks && find -files0-from /tmp/list -delete",
         ] {
             assert!(guard().judge("codex", &codex_bash(command)).is_some(), "{command}");
         }
@@ -1421,6 +1446,8 @@ mod tests {
         assert!(guard().judge("codex", &inside("find . -type f -delete")).is_some());
         assert!(guard().judge("codex", &inside("find check -type f -delete")).is_some());
         assert!(guard().judge("codex", &inside("find -type f -delete")).is_some());
+        let adrift = guard().judge("codex", &codex_bash("cd blocks && find -files0-from /tmp/list -delete")).unwrap();
+        assert!(reply("codex", &adrift).contains("이 명령을 막았습니다(시작하거나 실행할 폴더를 알 수 없는 find)"));
         for command in [
             "find . -name '*.rs'",
             "find tools -type f -print",
@@ -1438,6 +1465,10 @@ mod tests {
             "find -P blocks -name '*.orig' -delete",
             "find blocks/greet -type d -name target -exec rm -rf {} +",
             "find blocks -type f -exec grep -l greet {} +",
+            "find blocks -type f -exec grep -c greet {} \\; -name check -delete",
+            "find blocks -type f -exec sh -c 'grep -c greet \"$1\"' _ {} \\;",
+            "find blocks -type d -name target -execdir rm -rf {} +",
+            "cd blocks && find ../doors -type f -exec grep -l greet {} +",
             "find /tmp/scratch -type f -delete",
             "cd blocks && find . -name '*.bak' -delete",
             "cd blocks && find -name '*.bak' -delete",
