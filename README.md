@@ -21,6 +21,7 @@ Blockkit is a Rust modular application framework with an automated 8-gate safety
 - Windows 훅 안내: 공방(`studio.cmd`)과 점검(`check.cmd`)은 Windows 기본 터미널에서 바로 동작합니다. AI 하네스 훅(`.claude/settings.json`, `.agents/hooks.json`, `.codex/hooks.json`)을 함께 쓰려면 Git Bash(`sh`)가 필요합니다.
 - 로컬 동작: 첫 빌드 시 Rust 툴체인과 크레이트를 내려받습니다. 빌드 이후 공방 UI와 서버(기본 `127.0.0.1:4173`, 사용 중이면 빈 포트 자동 선택)는 외부 CDN이나 클라우드 없이 100% 로컬에서 동작하며, 의존성 취약점 검사(`cargo audit`)만 네트워크를 사용합니다(`--offline`으로 생략 가능).
 - 프로젝트 전환 주의: 공방에서 다른 프로젝트를 선택하면 해당 폴더의 `check` 스크립트가 실행되므로 신뢰할 수 있는 로컬 프로젝트만 열어 주세요.
+- 외부 PR 주의: 외부에서 온 Pull Request 는 받기 전에 `check`·`check.cmd`·`studio`·`studio.cmd`·`tools/`·`.claude/`·`.codex/`·`.agents/`·`Cargo.toml`·시험 파일이 바뀌었는지부터 확인해 주세요. 점검(`./check`)과 하네스 훅은 이 파일들에 든 코드와 명령을 내 계정 권한으로 실행하므로, 돌려 봐야 하면 원래 폴더가 아닌 사본에서 돌려 주세요.
 
 ## 빠른 시작
 
