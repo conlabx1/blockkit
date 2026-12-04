@@ -1,3 +1,4 @@
 target/
 .env*
 .blockkit-snapshots/
+tools/check/.guard-ran

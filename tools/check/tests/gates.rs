@@ -1438,3 +1438,109 @@ fn 지킴이는_읽지_못한_도구_호출을_막고_빈_입력과_모르는_�
         assert_eq!(guard(harness, input), (0, String::new()), "{harness} {input:.40}");
     }
 }
+
+const MARK: &str = "tools/check/.guard-ran";
+const SWITCHED: &str = "[ -e \"$HOME/fail-$1\" ] && exit 101\n[ \"$1\" = build ] && [ -e \"$HOME/slow\" ] && { sleep 60 & wait; }\n[ \"$1\" = run ] && [ -e \"$HOME/says\" ] && cat \"$HOME/says\"\nexit 0";
+
+fn stuck(dialect: &str, why: &str) -> String {
+    let reason = format!("blockkit 지킴이가 돌지 못해서 이 도구 호출을 막았습니다. {why} 이 프로젝트의 주인이 터미널에서 ./check 를 돌려 원인을 확인해야 합니다.");
+    match dialect {
+        "codex" => format!("{{\"hookSpecificOutput\":{{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"{reason}\"}}}}\n"),
+        "antigravity" => format!("{{\"decision\":\"deny\",\"reason\":\"{reason}\"}}\n"),
+        _ => format!("{{\"decision\":\"block\",\"reason\":\"{reason}\"}}\n"),
+    }
+}
+
+#[test]
+fn 실행기는_지킴이가_한_번_돈_프로젝트에서_지킴이가_돌지_못하면_도구를_막는다() {
+    for dialect in ["codex", "antigravity", "hermes"] {
+        let launcher = Launcher::new(SWITCHED);
+        fs::create_dir_all(launcher.root().join("tools/check")).unwrap();
+        let mark = launcher.root().join(MARK);
+        let guard = || launcher.run(&["--guard", dialect], "{}");
+        let others = || (launcher.run(&["--hook"], "{}"), launcher.run(&[], ""));
+        for name in ["fail-build", "fail-run", "fail-build"] {
+            fs::write(launcher.dir.join(name), "").unwrap();
+            assert_eq!(guard(), (0, String::new()), "{dialect} {name}");
+            assert!(!mark.exists(), "{dialect} {name}");
+            fs::remove_file(launcher.dir.join(name)).unwrap();
+        }
+        fs::write(launcher.dir.join("fail-build"), "").unwrap();
+        let before = others();
+        assert_eq!(before.1.0, 1, "{before:?}");
+        assert_eq!(serde_json::from_str::<Value>(&before.0.1).unwrap()["decision"], "block", "{before:?}");
+        assert!(!mark.exists(), "{dialect}");
+        fs::remove_file(launcher.dir.join("fail-build")).unwrap();
+        fs::remove_file(launcher.root().join("target/check.html")).unwrap();
+
+        assert_eq!(guard(), (0, String::new()), "{dialect}");
+        assert!(mark.is_file(), "{dialect}");
+        for (name, why) in [("fail-build", "점검 명령(tools/check)을 빌드하지 못했습니다."), ("fail-run", "점검 명령(tools/check)이 판정하지 못하고 끝났습니다.")] {
+            fs::write(launcher.dir.join(name), "").unwrap();
+            assert_eq!(guard(), (0, stuck(dialect, why)), "{dialect} {name}");
+            assert_eq!(launcher.recorded("stderr"), "", "{dialect} {name}");
+            fs::remove_file(launcher.dir.join(name)).unwrap();
+        }
+        assert!(!launcher.root().join("target/check.html").exists(), "{dialect}");
+        fs::write(launcher.dir.join("fail-build"), "").unwrap();
+        assert_eq!(others(), before, "{dialect}");
+        fs::remove_file(launcher.dir.join("fail-build")).unwrap();
+
+        assert_eq!(guard(), (0, String::new()), "{dialect}");
+        let deny = r#"{"decision":"deny","reason":"막음"}"#;
+        fs::write(launcher.dir.join("says"), deny).unwrap();
+        assert_eq!(guard(), (0, format!("{deny}\n")), "{dialect}");
+        fs::write(launcher.dir.join("says"), "warning\n").unwrap();
+        assert_eq!(guard(), (0, String::new()), "{dialect}");
+        assert!(mark.is_file(), "{dialect}");
+    }
+}
+
+#[test]
+fn 실행기는_지킴이가_한_번_돈_프로젝트에서_빌드가_길어지면_도구를_막는다() {
+    let launcher = Launcher::new(SWITCHED);
+    fs::create_dir_all(launcher.root().join("tools/check")).unwrap();
+    assert_eq!(launcher.run(&["--guard", "codex"], "{}"), (0, String::new()));
+    assert!(launcher.root().join(MARK).is_file());
+    fs::write(launcher.dir.join("slow"), "").unwrap();
+    let started = std::time::Instant::now();
+    assert_eq!(launcher.run(&["--guard", "codex"], "{}"), (0, stuck("codex", "점검 명령(tools/check)을 30초 안에 빌드하지 못했습니다.")));
+    assert!(started.elapsed() < std::time::Duration::from_secs(45));
+    assert_eq!(launcher.recorded("stderr"), "");
+}
+
+#[test]
+fn 실행기는_지킴이가_한_번도_돌지_못한_프로젝트에서는_빌드가_길어져도_도구를_막지_않는다() {
+    let launcher = Launcher::new(SWITCHED);
+    fs::create_dir_all(launcher.root().join("tools/check")).unwrap();
+    fs::write(launcher.dir.join("slow"), "").unwrap();
+    let started = std::time::Instant::now();
+    assert_eq!(launcher.run(&["--guard", "codex"], "{}"), (0, String::new()));
+    assert!(started.elapsed() > std::time::Duration::from_secs(25) && !launcher.root().join(MARK).exists());
+    assert_eq!(launcher.recorded("calls"), "build --locked --quiet --manifest-path tools/check/Cargo.toml\n");
+}
+
+#[test]
+fn 지킴이는_자기가_돌았다는_표시를_지우거나_바꾸는_호출을_막는다() {
+    let root = temp_dir().join("my project");
+    let root = root.to_str().unwrap();
+    let guard = |harness: &str, input: Value| {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_check"));
+        command.args(["--guard", harness, "--root", root]);
+        output_of(command, &input.to_string())
+    };
+    let bash = |command: String| json!({"tool_name": "Bash", "cwd": root, "tool_input": {"command": command}});
+    for command in [format!("rm {MARK}"), format!("rm -f ./{MARK}"), format!("mv {MARK} /tmp/x"), format!(": > {MARK}"), format!("cd tools/check && rm {}", MARK.rsplit('/').next().unwrap())] {
+        let (code, output) = guard("codex", bash(command.clone()));
+        assert_eq!(code, 0, "{command}");
+        assert_eq!(serde_json::from_str::<Value>(&output).unwrap()["hookSpecificOutput"]["permissionDecision"], "deny", "{command}");
+    }
+    let patch = json!({"tool_name": "apply_patch", "cwd": root, "tool_input": {"command": format!("*** Begin Patch\n*** Delete File: {MARK}\n*** End Patch\n")}});
+    assert_eq!(serde_json::from_str::<Value>(&guard("codex", patch).1).unwrap()["hookSpecificOutput"]["permissionDecision"], "deny");
+    let hermes = json!({"tool_name": "write_file", "cwd": root, "tool_input": {"path": MARK, "content": ""}});
+    assert_eq!(serde_json::from_str::<Value>(&guard("hermes", hermes).1).unwrap()["decision"], "block");
+    let antigravity = json!({"toolCall": {"name": "write_to_file", "args": {"TargetFile": format!("{root}/{MARK}"), "CodeContent": ""}}, "cwd": root, "workspacePaths": [root]});
+    assert_eq!(serde_json::from_str::<Value>(&guard("antigravity", antigravity).1).unwrap()["decision"], "deny");
+    assert_eq!(guard("codex", bash("rm blocks/sample/.guard-ran".to_string())), (0, String::new()));
+    assert!(fs::read_to_string(real(".gitignore")).unwrap().lines().any(|line| line == MARK));
+}
