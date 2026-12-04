@@ -1495,6 +1495,20 @@ fn 토큰이_없거나_틀린_상태_조회는_거부한다() {
 }
 
 #[test]
+fn 토큰을_건네는_파일은_토큰이_맞는_첫_요청_뒤에_지워진다() {
+    let dir = make_temp_dir("token_handoff");
+    let server = TestServer::new(&dir);
+    let page = server.context.handoff_page("http://127.0.0.1:4173/#token=x").unwrap();
+    assert_eq!(send_with_token_header(&server, "GET", "/api/watch", "", ""), 403);
+    assert_eq!(send_with_token_header(&server, "GET", "/", "", ""), 200);
+    assert!(page.is_file());
+    let right = format!("X-Studio-Token: {}\r\n", server.context.token());
+    assert_eq!(send_with_token_header(&server, "GET", "/api/watch", &right, ""), 200);
+    assert!(!page.exists());
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn 실행마다_다른_토큰을_만들고_화면_파일에는_토큰을_넣지_않는다() {
     let a = http::AppContext::default();
     let b = http::AppContext::default();

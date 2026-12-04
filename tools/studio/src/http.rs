@@ -28,6 +28,7 @@ pub struct AppContext {
     state: Mutex<ContextState>,
     registry_path: Option<PathBuf>,
     token: String,
+    handoff: Mutex<Option<PathBuf>>,
 }
 
 impl Default for AppContext {
@@ -422,11 +423,26 @@ impl AppContext {
             }),
             registry_path,
             token: new_token(),
+            handoff: Mutex::new(None),
         }
     }
 
     pub fn token(&self) -> &str {
         &self.token
+    }
+
+    pub fn handoff_page(&self, url: &str) -> io::Result<PathBuf> {
+        let page = std::env::temp_dir().join(format!("blockkit-studio-{}.html", &new_token()[..16]));
+        let mut options = fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        let html = format!("<!doctype html><meta charset=\"utf-8\"><script>location.replace(\"{url}\")</script>");
+        options.open(&page)?.write_all(html.as_bytes())?;
+        if let Ok(mut handoff) = self.handoff.lock() {
+            *handoff = Some(page.clone());
+        }
+        Ok(page)
     }
 
     fn active_root(&self, fallback: &Path) -> Result<PathBuf, HttpError> {
@@ -496,6 +512,11 @@ pub fn handle_http<S: Read + Write>(
         Ok(req) => req,
         Err((code, msg)) => return send_err(&mut stream, code, &msg),
     };
+    if path.starts_with("/api/")
+        && let Some(page) = context.handoff.lock().ok().and_then(|mut handoff| handoff.take())
+    {
+        let _ = fs::remove_file(page);
+    }
 
     let response = match (method.as_str(), path.as_str()) {
         ("GET", "/") => {

@@ -1,6 +1,7 @@
 use studio::http;
 
 use std::env;
+use std::io;
 use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::{Command, ExitCode};
@@ -87,13 +88,18 @@ fn default_registry_path() -> Option<PathBuf> {
     }
 }
 
-fn open_browser(url: &str) {
+fn browser_command(context: &http::AppContext, url: &str) -> io::Result<Command> {
+    let page = context.handoff_page(url)?;
     #[cfg(target_os = "macos")]
-    let _ = Command::new("open").arg(url).spawn();
+    let mut command = Command::new("open");
     #[cfg(windows)]
-    let _ = Command::new("cmd").args(["/C", "start", "", url]).spawn();
+    let mut command = Command::new("cmd");
+    #[cfg(windows)]
+    command.args(["/C", "start", ""]);
     #[cfg(all(unix, not(target_os = "macos")))]
-    let _ = Command::new("xdg-open").arg(url).spawn();
+    let mut command = Command::new("xdg-open");
+    command.arg(page);
+    Ok(command)
 }
 
 fn bind_listener(requested_port: Option<u16>) -> Result<TcpListener, String> {
@@ -145,7 +151,12 @@ fn main() -> ExitCode {
     println!("Blockkit 공방이 열렸습니다: {url}");
 
     if !no_open {
-        open_browser(&url);
+        match browser_command(&context, &url) {
+            Ok(mut command) => {
+                let _ = command.spawn();
+            }
+            Err(err) => eprintln!("브라우저를 열지 못했습니다: {err}"),
+        }
     }
 
     let shared_root = Arc::new(root);
@@ -184,5 +195,19 @@ mod tests {
         assert!(ConnectionGuard::acquire(&active).is_none());
         guards.pop();
         assert!(ConnectionGuard::acquire(&active).is_some());
+    }
+
+    #[test]
+    fn 브라우저를_여는_명령의_인자에는_토큰이_없고_건네는_파일은_주인만_읽는다() {
+        let context = http::AppContext::default();
+        let url = format!("http://127.0.0.1:4173/#token={}", context.token());
+        let command = browser_command(&context, &url).unwrap();
+        let args: Vec<String> = command.get_args().map(|arg| arg.to_string_lossy().into_owned()).collect();
+        assert!(args.iter().all(|arg| !arg.contains(context.token())), "{args:?}");
+        let page = PathBuf::from(args.last().unwrap());
+        assert!(std::fs::read_to_string(&page).unwrap().contains(&url));
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::MetadataExt::mode(&std::fs::metadata(&page).unwrap()) & 0o777, 0o600);
+        std::fs::remove_file(page).unwrap();
     }
 }
