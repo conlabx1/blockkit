@@ -33,6 +33,7 @@ const COMMAND_KEYS: [&str; 3] = ["command", "cmd", "script"];
 const WGET_TAKERS: &str = "oaeiBtOTwQPlARDIXU";
 const CURL_TAKERS: &str = "AbcCdDeEFHKmoPQrtTuUwxXyYz";
 const SQUEEZED: [&str; 5] = [".gz", ".bz2", ".xz", ".zst", ".Z"];
+const HELD: [(char, char); 3] = [('{', '\u{e000}'), ('}', '\u{e001}'), (',', '\u{e002}')];
 const MOST: usize = 256;
 const DEEPEST: usize = 8;
 const MOST_PATH_BYTES: usize = 2_000_000;
@@ -220,6 +221,7 @@ fn segments(text: &str) -> Result<Vec<Piece>, &'static str> {
     let (mut depth, mut ticks, mut arith) = (0, 0, 0);
     let (mut lists, mut ids, mut groups, mut list) = (vec![false], vec![0], Vec::new(), 0);
     let letters: Vec<char> = text.chars().collect();
+    let kept = |letter: char| HELD.iter().find(|(real, _)| *real == letter).map_or(letter, |(_, kept)| *kept);
     for (at, &letter) in letters.iter().enumerate() {
         let before = previous;
         let after_redirect = previous == '>';
@@ -234,7 +236,7 @@ fn segments(text: &str) -> Result<Vec<Piece>, &'static str> {
                 return Err("판단할 수 없는 명령 치환");
             }
             if letter != '\n' {
-                word.push(letter);
+                word.push(kept(letter));
                 previous = '\0';
             } else {
                 previous = '\\';
@@ -275,7 +277,7 @@ fn segments(text: &str) -> Result<Vec<Piece>, &'static str> {
             continue;
         }
         if quote.is_none() && held.last().is_some_and(|top| if top.tick { tick } else { letter == ')' && depth == top.depth + 1 }) {
-            if word.matches("${").count() > word.matches('}').count() {
+            if word.matches("${").count() + word.matches("$\u{e000}").count() > word.matches(['}', '\u{e001}']).count() {
                 return Err("판단할 수 없는 명령 치환");
             }
             let top = held.pop().expect("held is not empty");
@@ -295,13 +297,14 @@ fn segments(text: &str) -> Result<Vec<Piece>, &'static str> {
         match quote {
             Some(open) if letter == open => quote = None,
             Some('"') if letter == '\\' => escaped = true,
-            Some(_) => word.push(letter),
+            Some(_) => word.push(kept(letter)),
             None if letter == '\\' => escaped = true,
             None if letter == '\'' || letter == '"' => {
                 quote = Some(letter);
                 quoted = true;
             }
             None if after_redirect && (letter == '|' || letter == '&') => {}
+            None if before == '<' && letter == '&' => {}
             None if letter == '#' && word.is_empty() && (ticks > 0 || ")\\".contains(before)) => return Err("판단할 수 없는 # 주석"),
             None if letter == '#' && word.is_empty() && " \t\n;|&(".contains(before) => comment = true,
             None if letter == '(' && next != Some(')') && !word.ends_with(['$', '=']) && !(word.is_empty() && segment.last().is_none_or(|(last, _): &(String, bool)| OPENERS.contains(&last.as_str()) || PREFIXES.contains(&last.as_str()))) => return Err("명령 중간의 괄호"),
@@ -533,6 +536,11 @@ impl Guard {
         if depth > DEEPEST {
             return Some("너무 깊게 겹친 명령".to_string());
         }
+        if text.contains("&>")
+            && let Some(found) = self.command(&text.replace("&>", " >"), bases, depth + 1)
+        {
+            return Some(found);
+        }
         let mut bases = if bases.is_empty() { self.roots.clone() } else { bases.to_vec() };
         let mut fallback = true;
         let mut stack = Vec::new();
@@ -550,6 +558,16 @@ impl Guard {
             }
             scopes.resize_with(level, || (bases.clone(), fallback, stack.clone()));
             let segment = if segment.first().is_some_and(|(word, _)| word == "function") { segment.into_iter().skip_while(|(word, _)| word != "{").collect() } else { segment };
+            let mut words: Vec<(String, bool)> = Vec::new();
+            let plain = |word: &str| HELD.iter().fold(word.replace('\0', "{}"), |word, (real, held)| word.replace(*held, &real.to_string()));
+            for (word, quoted) in segment {
+                let target = words.last().is_some_and(|(last, _)| last == ">" || last == "<");
+                match braces(&word.replace("{}", "\0")).filter(|choices| !target && choices.len() > 1) {
+                    Some(choices) => words.extend(choices.into_iter().rev().filter(|choice| !choice.is_empty()).map(|choice| (plain(&choice), false))),
+                    None => words.push((plain(&word), quoted)),
+                }
+            }
+            let segment = words;
             let mut program: Option<String> = None;
             let mut git_write = false;
             let mut git_sub = false;
@@ -598,7 +616,7 @@ impl Guard {
                             return Some(found);
                         }
                         inner = None;
-                    } else if quoted {
+                    } else if quoted || word.contains('\n') {
                         words.push(format!("'{}'", word.replace('\'', "'\\''")));
                     } else {
                         words.push(word.chars().flat_map(|letter| ['\\', letter]).collect());
@@ -625,7 +643,7 @@ impl Guard {
                     .collect();
                 let assignment = program.is_none() && word.split_once('=').is_some_and(|(name, _)| !name.is_empty() && name.chars().all(|letter| letter.is_ascii_alphanumeric() || letter == '_'));
                 let prefixed = (open || program.as_deref().is_some_and(|name| PREFIXES.contains(&name))) && !word.starts_with('-') && !word.contains('=');
-                let first = (program.is_none() && !assignment) || prefixed;
+                let first = ((program.is_none() && !assignment) || prefixed) && !redirect && !fd && !feed;
                 let name = program.as_deref().unwrap_or_default();
                 let finder = FINDERS.contains(&name) && finding;
                 writer |= WRITERS.contains(&name) || SQUEEZERS.contains(&name) || name == "sort" && sorting || finder;
@@ -1214,6 +1232,30 @@ mod tests {
             "echo $((rm check) )\necho ))",
             "cd blocks 2>$(mktemp) & rm check",
             "sort {-o,check} x",
+            "{rm,check}",
+            "{rm,-rf,tools}",
+            "env {rm,check}",
+            "cd blocks && {cd,..} && rm check",
+            "rm &>/dev/null check",
+            "rm &>>/dev/null check",
+            "echo x > {a,check}",
+            "cd < {x,blocks} && rm check",
+            "{rm,check,{}}",
+            "sort {check}",
+            "{,rm} check",
+            ">/dev/null rm check",
+            "2>/dev/null rm check",
+            "</dev/null rm check",
+            "sh -c 'echo &>/dev/null rm check'",
+            "sh -c \"{rm,check} #\"{}",
+            "sh -c {rm\",\"check}",
+            "sh -c {rm,check\"}\"",
+            "sh -c \"{\"rm,check}",
+            "{rm,check}\"\"",
+            "sh -c \\{rm,check\\}\\ \\#{}",
+            "echo $(echo \"${x\")",
+            "rm <&0 check",
+            "rm 2<&1 check",
         ] {
             assert!(guard().judge("codex", &codex_bash(command)).is_some(), "{command}");
         }
@@ -1408,6 +1450,21 @@ mod tests {
             "cat <<EOF\n$\\\\(value)\nEOF",
             "git commit -m \"$(cat <<'EOF'\nFix: don't touch tools/check/src or > check\n\nCo-Authored-By: x\nEOF\n)\"",
             "echo \"$(echo \"$(date)\") $((1 << 2))\"",
+            "{rm,/tmp/scratch/x}",
+            "{rm,-f} blocks/greet/old.txt",
+            "echo {a,b}",
+            "mkdir -p blocks/{x,y}",
+            "rm &>/dev/null /tmp/scratch/x",
+            "cargo build &>/dev/null",
+            "cd blocks/greet &>/dev/null && rm -f check",
+            "echo \"{tools/check,x}\"",
+            ">/dev/null cargo build",
+            "2>/dev/null rm -f blocks/greet/old.txt",
+            "echo 'a &> check'",
+            "exec 3<&0",
+            "cat <&3",
+            "mkdir -p \"blocks\"/{x,y}",
+            "echo \"$(echo \"${x}\")\"",
         ] {
             assert_eq!(guard().judge("codex", &codex_bash(command)), None, "{command}");
         }
@@ -1469,6 +1526,13 @@ mod tests {
             "find /tmp -maxdepth 0 -exec sh + -c 'rm -rf tools' \\;",
             "find blocks -exec grep -c greet {} > /dev/null + -fprint check",
             "find blocks -exec grep -c greet '{}' + -fprint check",
+            "find /tmp -maxdepth 0 -exec {rm,check} \\;",
+            "find /tmp -maxdepth 0 -exec rm &>/dev/null check \\;",
+            "find blocks -mindepth 1 -maxdepth 1 -exec rm -rf {}/../../{tools,x} \\;",
+            "find blocks -mindepth 1 -maxdepth 1 -exec rm -rf {}/{.,x}{.,y}/{.,x}{.,y}/tools \\;",
+            "find blocks -exec grep -c greet {} {,} + -fprint check",
+            "find /tmp -maxdepth 0 -exec sh -c \"true\nrm check #\"{} \\;",
+            "find /tmp -maxdepth 0 -exec sh -c {\"true\nrm check\",x} \\;",
         ] {
             assert!(guard().judge("codex", &codex_bash(command)).is_some(), "{command}");
         }
