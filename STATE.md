@@ -327,7 +327,7 @@
      - `tools/studio`: 단위 9개·통합 41개(총 50개) 전부 통과, 엄격한 clippy 경고 0.
      - `./check --offline` 실패 0·종료 코드 2, `diff-auditor` 최종 감사 PASS.
    - 미검증: 실제 브라우저 화면에서의 육안 확인.
-20. 2026-12-04 보안 감사에서 나온 낮음 등급 세 건 수정(사용자 「이번엔 고치고 검증」, 가지 `fix/security-audit-1204`). main 에는 아직 합치지 않았다.
+20. 2026-12-04 보안 감사에서 나온 낮음 등급 세 건 수정(사용자 「이번엔 고치고 검증」, 가지 `fix/security-audit-1204`). 같은 날 main 에 합쳤다.
    - 바뀐 것:
      - 지킴이(`tools/check/src/guard.rs`): `find`·`gfind` 에 `-delete`·`-exec`·`-execdir`·`-ok`·`-okdir`·`-fprint`·`-fprint0`·`-fprintf`·`-fls` 가 붙으면 파일을 쓰는 명령으로 본다. 시작 폴더를 `rm` 의 인자와 같은 기준으로 대 보므로 `find tools -type f -delete`, `find . -name gates.rs -delete` 가 막힌다. 시작 폴더를 적지 않은 `find -name x -delete` 는 지금 폴더에서 시작하는 것으로 본다. `-exec`·`-execdir`·`-ok`·`-okdir` 뒤의 명령은 `;` 나 `+` 까지를 따로 선 명령처럼 판정하므로 `find blocks -exec sh -c 'rm -rf tools' \;` 가 막힌다. `-execdir`·`-okdir` 가 붙은 `find` 에 `..` 이 든 낱말이 있거나 `-files0-from` 이 있으면 막는다. `-name`·`-iname`·`-path`·`-ipath`·`-regex`·`-iregex` 바로 뒤의 값은 대 보지 않는다. 지우지 않는 `find` 와 잠긴 자리 밖에서 시작하는 `find blocks -name check -delete` 는 전처럼 받는다.
      - 공방(`tools/studio/src/main.rs`, `http.rs`): 브라우저를 여는 명령(`open`·`xdg-open`·`cmd /C start`)에 토큰이 붙은 주소를 넘기지 않는다. `AppContext::handoff_page` 가 임시 폴더에 주인만 읽는(0600) `blockkit-studio-<난수>.html` 을 만들고, 여는 명령에는 이 파일의 경로만 넘긴다. 파일은 브라우저를 토큰이 붙은 공방 주소로 넘기고, 서버는 토큰이 맞는 첫 `/api/` 요청을 받으면 이 파일을 지운다. 터미널에 주소를 찍는 줄과 `/api/` 의 토큰·Host·Origin 검사는 그대로다.
