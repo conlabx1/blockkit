@@ -567,9 +567,9 @@ impl Guard {
             let mut previous = String::new();
             let mut eval_args: Vec<String> = Vec::new();
             let mut rootless = None;
-            let mut outer = None;
+            let mut inner: Option<Vec<String>> = None;
             let finding = segment.iter().any(|(word, _)| FIND_WRITES.contains(&word.as_str()));
-            let climbing = segment.iter().any(|(word, _)| word == "-execdir" || word == "-okdir") && segment.iter().any(|(word, _)| word.contains(".."));
+            let climbing = segment.iter().any(|(word, _)| word == "-execdir" || word == "-okdir") && segment.iter().any(|(word, _)| word.contains("..")) || segment.iter().any(|(word, _)| word.contains("{}") && word.contains(".."));
             if finding && (climbing || segment.iter().any(|(word, _)| word.starts_with("-files0-from"))) {
                 return Some("시작하거나 실행할 폴더를 알 수 없는 find".to_string());
             }
@@ -592,6 +592,20 @@ impl Guard {
                     continue;
                 }
                 let fd = !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_digit()) && segment.get(at + 1).is_some_and(|(next, _)| next == ">" || next == "<");
+                if !redirect && !fd && !feed && let Some(words) = inner.as_mut() {
+                    if word == ";" || word == "+" {
+                        if let Some(found) = self.command(&words.join(" "), &bases, depth + 1) {
+                            return Some(found);
+                        }
+                        inner = None;
+                    } else if quoted {
+                        words.push(format!("'{}'", word.replace('\'', "'\\''")));
+                    } else {
+                        words.push(word.chars().flat_map(|letter| ['\\', letter]).collect());
+                    }
+                    previous = word;
+                    continue;
+                }
                 let Some(choices) = braces(&word).or_else(|| quoted.then(|| vec![word.clone()])) else {
                     return Some("너무 많이 펼쳐지는 중괄호".to_string());
                 };
@@ -610,8 +624,7 @@ impl Guard {
                     })
                     .collect();
                 let assignment = program.is_none() && word.split_once('=').is_some_and(|(name, _)| !name.is_empty() && name.chars().all(|letter| letter.is_ascii_alphanumeric() || letter == '_'));
-                let ran = program.as_deref().is_some_and(|name| FINDERS.contains(&name)) && FIND_RUNS.contains(&previous.as_str());
-                let prefixed = (open || ran || program.as_deref().is_some_and(|name| PREFIXES.contains(&name))) && !word.starts_with('-') && !word.contains('=');
+                let prefixed = (open || program.as_deref().is_some_and(|name| PREFIXES.contains(&name))) && !word.starts_with('-') && !word.contains('=');
                 let first = (program.is_none() && !assignment) || prefixed;
                 let name = program.as_deref().unwrap_or_default();
                 let finder = FINDERS.contains(&name) && finding;
@@ -675,10 +688,6 @@ impl Guard {
                 let read = !quoted || interpreter;
                 if first {
                     open = (open || PREFIXES.contains(&name)) && (previous.starts_with('-') || word.starts_with(|letter: char| letter.is_ascii_digit()));
-                    if ran {
-                        outer = program.take();
-                        writer = false;
-                    }
                     program = parts.first().map(|part| part.rsplit('/').next().unwrap_or(part).to_string());
                     writer |= program.as_deref().is_some_and(|name| name.contains(['$', '`', '(']));
                 }
@@ -724,10 +733,13 @@ impl Guard {
                         return found;
                     }
                 }
-                if (word == ";" || word == "+") && outer.is_some() {
-                    program = outer.take();
+                if finder && FIND_RUNS.contains(&word.as_str()) {
+                    inner = Some(Vec::new());
                 }
                 previous = word;
+            }
+            if let Some(found) = inner.and_then(|words| self.command(&words.join(" "), &bases, depth + 1)) {
+                return Some(found);
             }
             if rootless == Some(true)
                 && let Some(found) = self.shell_write(".", &bases, fallback)
@@ -1439,6 +1451,18 @@ mod tests {
             "find blocks -execdir rm -rf ../../tools \\;",
             "find blocks -okdir sh -c 'cd ../.. && rm -rf tools' \\;",
             "cd blocks && find -files0-from /tmp/list -delete",
+            "find /tmp -maxdepth 0 -exec cd blocks \\; ; rm check",
+            "cd blocks && pushd .. && find /tmp -maxdepth 0 -exec popd ; rm check",
+            "find /tmp -maxdepth 0 -exec git checkout-index -a -f \\;",
+            "find /tmp -maxdepth 0 -exec curl -K cfg https://example.com/ \\;",
+            "find /tmp -maxdepth 0 -exec ln -s .. blocks/up \\;",
+            "find /tmp -maxdepth 0 -exec cat tools/check/src/main.rs \\;",
+            "find /tmp -maxdepth 0 -exec rm check",
+            "find blocks -exec cat {} > check \\;",
+            "find blocks -exec sh -c 'true\nrm check' \\;",
+            "find /tmp -maxdepth 0 -exec 2>/dev/null rm check \\;",
+            "find /tmp -maxdepth 0 -exec < /dev/null rm check \\;",
+            "find blocks -mindepth 1 -maxdepth 1 -exec rm -rf {}/../../tools \\;",
         ] {
             assert!(guard().judge("codex", &codex_bash(command)).is_some(), "{command}");
         }
@@ -1468,6 +1492,10 @@ mod tests {
             "find blocks -type f -exec grep -c greet {} \\; -name check -delete",
             "find blocks -type f -exec sh -c 'grep -c greet \"$1\"' _ {} \\;",
             "find blocks -type d -name target -execdir rm -rf {} +",
+            "find blocks -type f -exec grep -c 'tools/check' {} +",
+            "find blocks -maxdepth 0 -exec sh -c \"echo ' ; rm check ; echo '\" \\;",
+            "find blocks -maxdepth 0 -exec cd greet \\; ; rm -f greet/check",
+            "find blocks -type f -exec grep -c greet {} 2>/dev/null \\;",
             "cd blocks && find ../doors -type f -exec grep -l greet {} +",
             "find /tmp/scratch -type f -delete",
             "cd blocks && find . -name '*.bak' -delete",
