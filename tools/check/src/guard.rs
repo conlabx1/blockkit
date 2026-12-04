@@ -15,6 +15,10 @@ const WRITERS: [&str; 24] = [
 ];
 const SQUEEZERS: [&str; 10] = ["gzip", "gunzip", "bzip2", "bunzip2", "xz", "unxz", "zstd", "unzstd", "compress", "uncompress"];
 const FETCHERS: [&str; 2] = ["curl", "wget"];
+const FINDERS: [&str; 2] = ["find", "gfind"];
+const FIND_WRITES: [&str; 9] = ["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"];
+const FIND_NAMES: [&str; 6] = ["-name", "-iname", "-path", "-ipath", "-regex", "-iregex"];
+const FIND_LINKS: [&str; 3] = ["-H", "-L", "-P"];
 const SAVES: [&str; 8] = ["--output", "--dump-header", "--cookie-jar", "--trace", "--stderr", "--directory-prefix", "--append-output", "--save-cookies"];
 const SAVE_LETTERS: [char; 6] = ['o', 'O', 'D', 'c', 'P', 'a'];
 const GIT_WRITERS: [&str; 8] = ["rm", "mv", "checkout", "restore", "apply", "clean", "init", "checkout-index"];
@@ -561,6 +565,8 @@ impl Guard {
             let mut here = bases.clone();
             let mut previous = String::new();
             let mut eval_args: Vec<String> = Vec::new();
+            let mut rootless = None;
+            let finding = segment.iter().any(|(word, _)| FIND_WRITES.contains(&word.as_str()));
             let saves = segment.iter().any(|(word, _)| SAVES.iter().any(|head| long(word, head)) && word.split('=').next() != Some("--cookie") || word.starts_with('-') && !word.starts_with("--") && word.contains(SAVE_LETTERS));
             let sorting = segment.iter().any(|(word, _)| word.starts_with(['-', '$', '`', '{']));
             let named = segment.iter().any(|(word, _)| long(word, "--output-document") || short(word, WGET_TAKERS) == Some('O'));
@@ -601,7 +607,11 @@ impl Guard {
                 let prefixed = (open || program.as_deref().is_some_and(|name| PREFIXES.contains(&name))) && !word.starts_with('-') && !word.contains('=');
                 let first = (program.is_none() && !assignment) || prefixed;
                 let name = program.as_deref().unwrap_or_default();
-                writer |= WRITERS.contains(&name) || SQUEEZERS.contains(&name) || name == "sort" && sorting;
+                let finder = FINDERS.contains(&name) && finding;
+                writer |= WRITERS.contains(&name) || SQUEEZERS.contains(&name) || name == "sort" && sorting || finder;
+                if finder && !first && !redirect && !fd && !feed && rootless.is_none() && !FIND_LINKS.contains(&word.as_str()) {
+                    rootless = Some(word.starts_with(['-', '(', '!']));
+                }
                 if name == "ln" && !first && !redirect && !fd && !feed && !word.starts_with('-') {
                     if previous == "-t" {
                         ln_place = Some(word.clone());
@@ -648,7 +658,7 @@ impl Guard {
                 {
                     return Some(found);
                 }
-                let writes = redirect || ((!first || open) && !assignment && !branch && (writer || git_write || FETCHERS.contains(&name) && saves));
+                let writes = redirect || ((!first || open) && !assignment && !branch && !(finder && FIND_NAMES.contains(&previous.as_str())) && (writer || git_write || FETCHERS.contains(&name) && saves));
                 let valued = name == "wget" && short(&previous, WGET_TAKERS).is_some_and(|letter| previous.find(letter) == Some(previous.len() - 1));
                 let fetched = !word.starts_with('-') && !valued && (name == "wget" && !named || name == "curl" && remote);
                 let takers = if name == "curl" { CURL_TAKERS } else { WGET_TAKERS };
@@ -704,6 +714,11 @@ impl Guard {
                     }
                 }
                 previous = word;
+            }
+            if rootless == Some(true)
+                && let Some(found) = self.shell_write(".", &bases, fallback)
+            {
+                return Some(found);
             }
             if eval_args.len() > 1
                 && let Some(found) = self.command(&eval_args.join(" "), &bases, depth + 1)
@@ -1372,6 +1387,63 @@ mod tests {
         }
         let below = json!({"tool_name": "Bash", "cwd": "/p/my project/blocks", "tool_input": {"command": "pushd greet && cargo test; popd; rm check"}});
         assert!(guard().judge("codex", &below).is_some());
+    }
+
+    #[test]
+    fn find_로_지우거나_실행하는_명령은_잠긴_자리를_겨냥하면_막는다() {
+        for command in [
+            "find tools -type f -delete",
+            "find . -name \"gates.rs\" -delete",
+            "find tools -type f -exec rm {} +",
+            "find . -name '*.rs' -execdir rm {} \\;",
+            "find tools -ok rm {} \\;",
+            "find . -type f -okdir rm {} \\;",
+            "find -name gates.rs -delete",
+            "find -L -name gates.rs -delete",
+            "find ! -name keep.rs -delete",
+            "find \\( -name a.rs -o -name b.rs \\) -delete",
+            "find 2>/dev/null -name gates.rs -delete",
+            "find </dev/null -name gates.rs -delete",
+            "find /tmp -exec rm -rf tools \\;",
+            "find blocks -maxdepth 0 -fprint check",
+            "find blocks -maxdepth 0 -fprint0 check",
+            "find blocks -maxdepth 0 -fprintf check %p",
+            "find blocks -maxdepth 0 -fls check",
+            "cd tools && find . -type f -delete",
+            "sudo find . -delete",
+            "gfind tools -delete",
+            "sh -c 'find tools -type f -delete'",
+            "find blocks -name x -exec rm check \\;",
+        ] {
+            assert!(guard().judge("codex", &codex_bash(command)).is_some(), "{command}");
+        }
+        let inside = |command: &str| json!({"tool_name": "Bash", "cwd": "/p/my project/tools", "tool_input": {"command": command}});
+        assert!(guard().judge("codex", &inside("find . -type f -delete")).is_some());
+        assert!(guard().judge("codex", &inside("find check -type f -delete")).is_some());
+        assert!(guard().judge("codex", &inside("find -type f -delete")).is_some());
+        for command in [
+            "find . -name '*.rs'",
+            "find tools -type f -print",
+            "find . -type f -newer Cargo.toml -print0",
+            "find blocks -name '*.orig' -delete",
+            "find blocks -name check -delete",
+            "find blocks -name '*.toml' -delete",
+            "find blocks -iname check -delete",
+            "find blocks -path check -delete",
+            "find blocks -ipath check -delete",
+            "find blocks -regex check -delete",
+            "find blocks -iregex check -delete",
+            "find -L blocks -name '*.orig' -delete",
+            "find -H blocks -name '*.orig' -delete",
+            "find -P blocks -name '*.orig' -delete",
+            "find blocks/greet -type d -name target -exec rm -rf {} +",
+            "find blocks -type f -exec grep -l greet {} +",
+            "find /tmp/scratch -type f -delete",
+            "cd blocks && find . -name '*.bak' -delete",
+            "cd blocks && find -name '*.bak' -delete",
+        ] {
+            assert_eq!(guard().judge("codex", &codex_bash(command)), None, "{command}");
+        }
     }
 
     #[test]
