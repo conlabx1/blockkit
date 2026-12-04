@@ -311,7 +311,7 @@ fn segments(text: &str) -> Result<Vec<Piece>, &'static str> {
             None if ";|&()\n".contains(letter) => {
                 segment.extend(finish(&mut word, &mut quoted, &mut bare));
                 let pipe = letter == '|' && before != '|' && next != Some('|');
-                let background = letter == '&' && before != '&' && next != Some('&') && next != Some('>');
+                let background = letter == '&' && before != '&' && next != Some('&');
                 *detached |= pipe;
                 match letter {
                     '(' => {
@@ -1238,6 +1238,11 @@ mod tests {
             "cd blocks && {cd,..} && rm check",
             "rm &>/dev/null check",
             "rm &>>/dev/null check",
+            "cd blocks &>/dev/null; rm check",
+            "cd blocks/greet &>/dev/null && rm -f check",
+            "cd blocks/greet &> /dev/null && rm -f check",
+            "cd blocks/greet && cargo test &>/dev/null && rm -f check",
+            "cd /tmp/scratch &>/dev/null && rm -f check",
             "echo x > {a,check}",
             "cd < {x,blocks} && rm check",
             "{rm,check,{}}",
@@ -1348,7 +1353,6 @@ mod tests {
             "cd blocks || exit 1; rm -f check",
             "echo {a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}",
             "cargo test # it's fine\ncat <<EOF\nrm check\nEOF",
-            "cd blocks/greet &> /dev/null && rm -f check",
             "(cargo test) && cd blocks/greet && rm -f check",
             "curl -s -- https://example.com/check",
             "wget --referer=https://example.com/check https://example.com/y",
@@ -1456,7 +1460,9 @@ mod tests {
             "mkdir -p blocks/{x,y}",
             "rm &>/dev/null /tmp/scratch/x",
             "cargo build &>/dev/null",
-            "cd blocks/greet &>/dev/null && rm -f check",
+            "cd blocks/greet >/dev/null 2>&1 && rm -f check",
+            "ls &>/dev/null; cd blocks/greet && rm -f check",
+            "cd blocks/greet && cargo test &>/dev/null && rm -f old.txt",
             "echo \"{tools/check,x}\"",
             ">/dev/null cargo build",
             "2>/dev/null rm -f blocks/greet/old.txt",
