@@ -593,7 +593,7 @@ impl Guard {
                 }
                 let fd = !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_digit()) && segment.get(at + 1).is_some_and(|(next, _)| next == ">" || next == "<");
                 if !redirect && !fd && !feed && let Some(words) = inner.as_mut() {
-                    if word == ";" || word == "+" {
+                    if word == ";" || word == "+" && words.last().is_some_and(|last| last == "\\{\\}" || last == "'{}'") {
                         if let Some(found) = self.command(&words.join(" "), &bases, depth + 1) {
                             return Some(found);
                         }
@@ -733,7 +733,7 @@ impl Guard {
                         return found;
                     }
                 }
-                if finder && FIND_RUNS.contains(&word.as_str()) {
+                if finder && inner.is_none() && FIND_RUNS.contains(&word.as_str()) {
                     inner = Some(Vec::new());
                 }
                 previous = word;
@@ -1463,6 +1463,12 @@ mod tests {
             "find /tmp -maxdepth 0 -exec 2>/dev/null rm check \\;",
             "find /tmp -maxdepth 0 -exec < /dev/null rm check \\;",
             "find blocks -mindepth 1 -maxdepth 1 -exec rm -rf {}/../../tools \\;",
+            "find /tmp -maxdepth 0 -exec rm > -exec check \\;",
+            "find /tmp -maxdepth 0 -exec rm < -exec check \\;",
+            "find /tmp -maxdepth 0 -exec curl + -K cfg https://example.com/ \\;",
+            "find /tmp -maxdepth 0 -exec sh + -c 'rm -rf tools' \\;",
+            "find blocks -exec grep -c greet {} > /dev/null + -fprint check",
+            "find blocks -exec grep -c greet '{}' + -fprint check",
         ] {
             assert!(guard().judge("codex", &codex_bash(command)).is_some(), "{command}");
         }

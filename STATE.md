@@ -329,11 +329,11 @@
    - 미검증: 실제 브라우저 화면에서의 육안 확인.
 20. 2026-12-04 보안 감사에서 나온 낮음 등급 세 건 수정(사용자 「이번엔 고치고 검증」, 가지 `fix/security-audit-1204`). main 에는 아직 합치지 않았다.
    - 바뀐 것:
-     - 지킴이(`tools/check/src/guard.rs`): `find`·`gfind` 에 `-delete`·`-exec`·`-execdir`·`-ok`·`-okdir`·`-fprint`·`-fprint0`·`-fprintf`·`-fls` 가 붙으면 파일을 쓰는 명령으로 본다. 시작 폴더를 `rm` 의 인자와 같은 기준으로 대 보므로 `find tools -type f -delete`, `find . -name gates.rs -delete` 가 막힌다. 시작 폴더를 적지 않은 `find -name x -delete` 는 지금 폴더에서 시작하는 것으로 본다. `-exec`·`-execdir`·`-ok`·`-okdir` 뒤의 명령은 `;` 나 `+` 까지를 따로 선 명령처럼 판정하므로 `find blocks -exec sh -c 'rm -rf tools' \;` 가 막힌다. `-execdir`·`-okdir` 가 붙은 `find` 에 `..` 이 든 낱말이 있거나, `{}` 와 `..` 이 한 낱말에 같이 들었거나, `-files0-from` 이 있으면 막는다. `-exec` 뒤의 명령은 낱말을 다시 감싸 지킴이에 한 번 더 넣어 판정하므로, 그 안의 `cd` 가 바깥 명령의 폴더 추적을 바꾸지 않는다. `-name`·`-iname`·`-path`·`-ipath`·`-regex`·`-iregex` 바로 뒤의 값은 대 보지 않는다. 지우지 않는 `find` 와 잠긴 자리 밖에서 시작하는 `find blocks -name check -delete` 는 전처럼 받는다.
+     - 지킴이(`tools/check/src/guard.rs`): `find`·`gfind` 에 `-delete`·`-exec`·`-execdir`·`-ok`·`-okdir`·`-fprint`·`-fprint0`·`-fprintf`·`-fls` 가 붙으면 파일을 쓰는 명령으로 본다. 시작 폴더를 `rm` 의 인자와 같은 기준으로 대 보므로 `find tools -type f -delete`, `find . -name gates.rs -delete` 가 막힌다. 시작 폴더를 적지 않은 `find -name x -delete` 는 지금 폴더에서 시작하는 것으로 본다. `-exec`·`-execdir`·`-ok`·`-okdir` 뒤의 명령은 `;` 나 `{}` 바로 뒤의 `+` 까지를 지금 폴더에서 따로 선 명령처럼 판정하므로 `find blocks -exec sh -c 'rm -rf tools' \;` 가 막힌다. `-execdir`·`-okdir` 가 붙은 `find` 에 `..` 이 든 낱말이 있거나, `{}` 와 `..` 이 한 낱말에 같이 들었거나, `-files0-from` 이 있으면 막는다. `-exec` 뒤의 명령은 낱말을 다시 감싸 지킴이에 한 번 더 넣어 판정하므로, 그 안의 `cd` 가 바깥 명령의 폴더 추적을 바꾸지 않는다. `-name`·`-iname`·`-path`·`-ipath`·`-regex`·`-iregex` 바로 뒤의 값은 대 보지 않는다. 지우지 않는 `find` 와 잠긴 자리 밖에서 시작하는 `find blocks -name check -delete` 는 전처럼 받는다.
      - 공방(`tools/studio/src/main.rs`, `http.rs`): 브라우저를 여는 명령(`open`·`xdg-open`·`cmd /C start`)에 토큰이 붙은 주소를 넘기지 않는다. `AppContext::handoff_page` 가 임시 폴더에 주인만 읽는(0600) `blockkit-studio-<난수>.html` 을 만들고, 여는 명령에는 이 파일의 경로만 넘긴다. 파일은 브라우저를 토큰이 붙은 공방 주소로 넘기고, 서버는 토큰이 맞는 첫 `/api/` 요청을 받으면 이 파일을 지운다. 터미널에 주소를 찍는 줄과 `/api/` 의 토큰·Host·Origin 검사는 그대로다.
      - 문서: `README.md` 에 외부 PR 을 받기 전에 볼 파일과 사본에서 돌리라는 안내를 더했다. `사용법.md` 의 「막지 못합니다」 목록에서 `find` 줄을 빼고 툴체인을 지우는 명령을 넣었고, 거짓 차단 목록에 `find … -exec` 줄을, 「이 점검이 잡지 못하는 것」에 Windows 의 `cargo.cmd` 줄을 더했다.
    - 검증된 것:
-     - `tools/check`: 단위 41개·관문 65개 통과, 엄격한 clippy 경고 0. 새 시험 `find_로_지우거나_실행하는_명령은_잠긴_자리를_겨냥하면_막는다` 는 고치기 전 코드에서 빨간불이었고, 고친 줄과 목록의 낱말을 하나씩 빼거나 바꾼 45가지에서 매번 빨간불을 냈다.
+     - `tools/check`: 단위 41개·관문 65개 통과, 엄격한 clippy 경고 0. 새 시험 `find_로_지우거나_실행하는_명령은_잠긴_자리를_겨냥하면_막는다` 는 고치기 전 코드에서 빨간불이었고, 고친 줄과 목록의 낱말을 하나씩 빼거나 바꾼 49가지에서 매번 빨간불을 냈다.
      - `tools/studio`: 단위 12개·통합 52개(총 64개) 통과, 엄격한 clippy 경고 0. 새 시험 `브라우저를_여는_명령의_인자에는_토큰이_없고_건네는_파일은_주인만_읽는다` 는 고치기 전 동작에서 빨간불이었고, 새 시험 둘은 고친 줄 여섯 군데를 하나씩 망가뜨렸을 때 매번 빨간불을 냈다.
      - 실제 실행 파일을 가짜 `open` 과 함께 임시 폴더에서 `127.0.0.1` 에 띄워 확인했다(macOS): 여는 명령의 인자는 파일 경로 하나였고 토큰이 없었다. 파일 권한은 0600 이었다. 화면 없는 Chrome 으로 그 파일을 열자 공방 화면에 프로젝트 상태가 그려졌고, 그 뒤 파일이 지워졌다.
    - 미검증·한계:
@@ -342,6 +342,7 @@
      - 브라우저가 공방에 닿지 않았거나 그 전에 공방이 꺼지면 건넨 파일이 임시 폴더에 남는다. 파일은 주인만 읽을 수 있고, 토큰은 공방이 꺼지면 쓸 수 없다.
      - 맨 위에서 시작하는 `find . … -exec grep …` 처럼 읽기만 하는 명령도 막힌다(`사용법.md` 에 적었다).
      - 지킴이는 프로젝트 맨 위보다 위쪽 폴더를 겨냥한 명령을 대 보지 않는다. `find .. -delete` 는 `rm -rf ..` 와 같이 통과한다(전부터 있던 한계).
+     - 이번에 찾았지만 고치지 않은 것(전부터 있던 한계): 중괄호로 프로그램 이름을 만드는 `{rm,check}` 와 명령 중간에 `&>` 를 끼운 `rm &>/dev/null check` 가 통과한다. `find` 의 `-exec` 에도 같은 꼴이 통한다.
      - 이번에 고치지 않은 것: 지킴이가 돌지 못할 때의 통과, Windows 의 `cargo.cmd`, CSP 의 `'unsafe-inline'`.
 
 ## 명령
