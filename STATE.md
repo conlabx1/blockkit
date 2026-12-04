@@ -344,8 +344,28 @@
      - 맨 위에서 시작하는 `find . … -exec grep …` 처럼 읽기만 하는 명령도 막힌다(`사용법.md` 에 적었다).
      - 지킴이는 프로젝트 맨 위보다 위쪽 폴더를 겨냥한 명령을 대 보지 않는다. `find .. -delete` 는 `rm -rf ..` 와 같이 통과한다(전부터 있던 한계).
      - 중괄호를 먼저 펼치면서 `sort {check,x}` 는 막던 것을 받게 됐다. 읽기만 하는 `sort check x` 와 같은 판정이다.
-     - 이번에 찾았지만 고치지 않은 것(전부터 있던 한계): 범위 중괄호로 프로그램 이름을 만드는 `{r..r}{m..m} check` 가 통과한다. 지킴이는 `{a..b}` 꼴을 펼치지 않는다. bash 의 이름 붙인 fd 를 앞에 둔 `{fd}>/dev/null rm check` 도 통과한다. dash 에서는 `cd blocks &>/dev/null; rm check` 도 통과한다. dash 는 이 `cd` 를 뒤에서 따로 돌려서 폴더가 바뀌지 않는데, 지킴이는 바뀐 것으로 본다.
-     - 이번에 고치지 않은 것: 지킴이가 돌지 못할 때의 통과, Windows 의 `cargo.cmd`, CSP 의 `'unsafe-inline'`.
+     - 이번에 찾았지만 고치지 않은 것(전부터 있던 한계): 범위 중괄호로 프로그램 이름을 만드는 `{r..r}{m..m} check` 가 통과한다. 지킴이는 `{a..b}` 꼴을 펼치지 않는다. bash 의 이름 붙인 fd 를 앞에 둔 `{fd}>/dev/null rm check` 도 통과한다. dash 에서 통과하던 `cd blocks &>/dev/null; rm check` 는 21번 기록에서 막았다.
+     - 이번에 고치지 않은 것: 지킴이가 돌지 못할 때의 통과(21번 기록에서 고쳤다), Windows 의 `cargo.cmd`, CSP 의 `'unsafe-inline'`.
+21. 2026-12-04 보안 감사 후속 둘(가지 `fix/security-audit-1204-guard-closed`): dash 의 `cd … &>` 꼴 막기, 지킴이가 돌지 못할 때 막기.
+   - 바뀐 것:
+     - 지킴이(`tools/check/src/guard.rs`): `&>` 앞의 명령을 `&` 로 뒤에서 돌리는 명령으로도 본다. dash 같은 sh 는 `cd blocks &>/dev/null; rm check` 에서 `cd` 를 뒤에서 따로 돌려 폴더를 바꾸지 않으므로, 이런 `cd`·`pushd` 뒤의 명령은 처음 폴더와 옮긴 폴더를 모두 대 본다. `&` 는 앞의 `&&`·`||` 목록 전체를 뒤에서 돌리므로, `&>` 가 `cd` 에 바로 붙지 않은 `cd blocks/greet && cargo test &>/dev/null && rm -f check` 도 막힌다. 고치기 전(1bea964)과 뒤의 실행 파일에 명령 138줄을 넣어 비교했더니 10줄이 통과에서 막음으로 바뀌었고, 모두 `cd` 와 같은 목록에 `&>` 가 있고 그 뒤에서 `check`·`studio` 를 쓰는 줄이었다. 막음에서 통과로 바뀐 줄은 없었다.
+     - 바꾼 기대값: 받는 목록에 있던 `cd blocks/greet &> /dev/null && rm -f check`(2026-11-30 에 넣은 줄)와 `cd blocks/greet &>/dev/null && rm -f check`(20번 기록)를 막는 목록으로 옮겼다. bash·zsh 에서는 틀 파일을 건드리지 않는 명령이지만 dash 에서는 맨 위의 `check` 를 지우기 때문이다. `cd blocks/greet >/dev/null 2>&1 && rm -f check` 는 전처럼 받는다.
+     - 실행기(`check`): 지킴이 모드에서 점검 명령이 0 으로 끝나면 `tools/check/.guard-ran` 이라는 빈 파일을 남긴다(없을 때만 `touch`). 이 파일이 있는 프로젝트에서 지킴이가 돌지 못하면(`cargo` 를 찾지 못함, 빌드 실패, 30초 안에 빌드하지 못함, 점검 명령이 0 아닌 코드로 끝남) 하네스마다 막는 답을 낸다(codex `permissionDecision: deny`, antigravity `decision: deny`, hermes `decision: block`). 답에는 「blockkit 지킴이가 돌지 못해서 이 도구 호출을 막았습니다.」와 원인, 주인이 터미널에서 `./check` 를 돌려 보라는 안내가 들어간다. 파일이 없는 프로젝트는 전처럼 아무것도 내지 않고 통과한다. `--hook` 과 맨 `./check` 의 동작은 바꾸지 않았다.
+     - 표시를 둔 자리: `tools/check` 는 지킴이가 쓰기를 막는 폴더라서 `rm`·`mv`·덮어쓰기·파일 도구로 표시를 지우는 호출이 막힌다. `tools/check/target` 아래는 잠금 예외(`BUILT`)라서 `rm` 이 통과하므로 쓰지 않았다. `.gitignore` 에 한 줄을 더해 git 에 올라가지 않게 했다. 공방의 저장 기록(`blocks`·`doors`·`app` 과 `Cargo.toml`·`Cargo.lock` 만 복사)과 점검 관문은 이 파일을 건드리거나 문제 삼지 않는다.
+     - `check.cmd` 는 바꾸지 않았다. 훅 설정 셋(`.codex/hooks.json`, `.agents/hooks.json`, Hermes 견본)이 모두 `sh "$d/check"` 를 부르고 `check.cmd` 에는 지킴이 모드의 처리가 없기 때문이다.
+     - 문서: `사용법.md` 의 거짓 차단 목록에 `cd … &>` 꼴을, 「막지 못합니다」 목록에 남은 빈틈 둘(`{r..r}{m..m} check`, `{fd}>/dev/null rm check`)과 `git clean -fdx`·`git stash --all` 을 적었다. 툴체인 줄과 「지킴이가 돌지 못할 때」 문단을 새 동작에 맞추고 주인이 푸는 방법을 적었다.
+   - 검증된 것:
+     - `tools/check`: 단위 41개·관문 69개 통과, 엄격한 clippy 경고 0. `tools/studio`: 단위 12개·통합 52개 통과, 엄격한 clippy 경고 0. `./check` 는 「결과: 전부 통과」, 종료 코드 0.
+     - `cd … &>` 재현 줄은 고치기 전 코드에서 빨간불이었다. 고친 한 줄을 되돌리면 다시 빨간불이 난다.
+     - 새 시험은 넷이다(`tools/check/tests/gates.rs`). 셋은 가짜 cargo 를 세운 임시 폴더에서 실제 `check --guard <하네스>` 를 돌리고, 하나는 점검 명령의 실행 파일에 표시를 지우는 호출을 넣어 막히는지 본다. 「돌지 못하면 막는다」와 「빌드가 길어지면 막는다」 둘은 고치기 전 실행기에서 빨간불이었다. 실행기의 새 줄과 `.gitignore` 줄, 표시 자리를 하나씩 빼거나 바꾼 13가지에서 매번 빨간불이 났다(표시를 `tools/check/target` 으로 옮기는 돌연변이 포함). 30초 시험 둘은 「늘 통과」와 「늘 막음」 돌연변이에서 하나씩 빨간불을 냈다.
+     - 고친 실행기를 `/bin/dash` 와 `/bin/sh` 로 각각 돌려 같은 답을 확인했다(macOS).
+   - 미검증·한계:
+     - `cargo` 를 찾지 못하는 경우는 시험하지 못했다. 실행기가 고정 설치 위치(`/opt/homebrew/opt/rustup/bin` 등)를 직접 보므로 Rust 가 깔린 컴퓨터에서는 이 경우를 만들 수 없다. 빌드 실패와 같은 함수(`not_started`)를 지나는 것은 코드로만 확인했다.
+     - Windows(Git Bash 의 `sh`)에서는 돌려 보지 못했다. 코드로만 확인했다.
+     - `git clean -fdx`, `git stash --all` 은 지킴이를 통과하고 표시와 빌드 산출물을 함께 지운다. 툴체인이 멀쩡하면 다음 호출에서 표시가 다시 생기지만, 한 명령 안에서 툴체인까지 지우면 다시 열린다(`사용법.md` 에 적었다). 치환 출력이 명령이 되는 `eval "$(printf "rm tools/check/.%s" guard-ran)"` 도 통과한다(전부터 `사용법.md` 에 적힌 한계). 변수(`X=…; rm $X`)와 글롭(`rm tools/check/.g*`)으로 가리키는 명령은 막힌다.
+     - 지킴이와 전체 점검을 같이 돌렸을 때 걸리는 시간은 한 번만 쟀다(지킴이 한 번에 0.70초). 다른 프로그램이 `tools/check/target` 의 빌드 잠금을 30초 넘게 쥐는 경우는 만들어 보지 못했다.
+     - 표시가 있는 프로젝트에서는 틀을 새로 받아 점검 명령을 다시 빌드해야 할 때 빌드가 30초를 넘기면 도구가 막힌다. 주인이 터미널에서 `./check` 를 한 번 돌리면 풀린다. 이 맥에서 점검 명령을 빈 빌드 폴더에서 빌드하는 데는 3초가 걸렸다(부품을 이미 내려받은 상태).
+     - 표시는 프로젝트 하나에 하나다. 한 하네스에서 지킴이가 돈 뒤에는 `cargo` 를 찾지 못하는 환경의 다른 하네스에서도 도구가 막힌다.
 
 ## 명령
 
