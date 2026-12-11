@@ -14,14 +14,14 @@ mod picture;
 mod run;
 mod scan;
 
-use gates::{FAIL, Gate, Project, SKIP};
+use gates::{FAIL, Gate, Project, SKIP, TestMetrics};
 use serde_json::{Value, json};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::OnceLock;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Claude Code 가 훅에 넘겨 준 JSON. 다 읽기 전에는 비어 있다.
 static HOOK_INPUT: OnceLock<String> = OnceLock::new();
@@ -91,8 +91,42 @@ fn describe(project: &Project, out: &mut String) {
     say(out, "");
 }
 
+fn verification_artifacts(root: &Path) -> Vec<String> {
+    let mut artifacts = vec!["target/check.html".to_string()];
+    for file in ["docs/verification/feature-map.md", "docs/verification/lint-boundary.md"] {
+        if root.join(file).is_file() {
+            artifacts.push(file.to_string());
+        }
+    }
+    for (dir, extension) in [("docs/verification/specs", "tla"), ("docs/verification/statecharts", "md")] {
+        let mut names: Vec<String> = std::fs::read_dir(root.join(dir))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter(|entry| entry.path().is_file() && entry.path().extension().is_some_and(|found| found == extension))
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        artifacts.extend(names.into_iter().map(|name| format!("{dir}/{name}")));
+    }
+    artifacts
+}
+
+fn verify_metrics_lines(root: &Path, metrics: &TestMetrics, lint_violations: usize, check_sec: f64) -> Vec<String> {
+    vec![
+        "[VERIFY-METRICS]".to_string(),
+        format!("build_sec={:.2}", metrics.build_sec),
+        format!("test_passed={}", metrics.passed),
+        format!("test_failed={}", metrics.failed),
+        format!("lint_violations={lint_violations}"),
+        format!("custom_metric=check_sec={check_sec:.2}"),
+        format!("artifacts={}", verification_artifacts(root).join(",")),
+    ]
+}
+
 /// 점검을 돌려서 (종료 코드, 화면에 낼 결과) 를 돌려준다.
 fn check(root: &Path, offline: bool, limit: Duration) -> (u8, String) {
+    let started = Instant::now();
     let project = match Project::load(root, offline, limit) {
         Ok(project) => project,
         Err(reason) => return stopped(root, &reason),
@@ -100,13 +134,15 @@ fn check(root: &Path, offline: bool, limit: Duration) -> (u8, String) {
     let mut out = String::new();
     describe(&project, &mut out);
     // 「금지 연결」 관문은 「시험」 관문에서 실제로 돌아간 시험의 목록을 받아서 쓴다.
-    let (tests, executed) = gates::tests(&project);
+    let (tests, executed, test_metrics) = gates::tests(&project);
+    let patterns = gates::patterns(&project);
+    let lint_violations = if patterns.status == FAIL { patterns.details.len().max(1) } else { 0 };
     let results = [
         ("카드", gates::cards(&project)),
         ("시험", tests),
         ("금지 연결", gates::links(&project, &executed)),
         ("통로", gates::doors(&project)),
-        ("패턴", gates::patterns(&project)),
+        ("패턴", patterns),
         ("비밀 값", gates::secrets(&project)),
         ("장치", gates::devices(&project)),
         ("의존성", gates::dependencies(&project)),
@@ -116,6 +152,10 @@ fn check(root: &Path, offline: bool, limit: Duration) -> (u8, String) {
         for line in &gate.details {
             say(&mut out, &format!("     {line}"));
         }
+    }
+    say(&mut out, "");
+    for line in verify_metrics_lines(root, &test_metrics, lint_violations, started.elapsed().as_secs_f64()) {
+        say(&mut out, &line);
     }
     say(&mut out, "");
     let count = |status: &str| results.iter().filter(|(_, gate)| gate.status == status).count();
@@ -330,6 +370,41 @@ mod tests {
         for output in ["✅ 카드: 좋음\n\n결과: 전부 통과\n", "❌ 의존성: 취약점\n\n결과: 실패 1개\n"] {
             assert_eq!(reply(Harness::Antigravity, &input("NO_TOOL_CALL", true, Some(false)), output)["decision"], "stop");
         }
+    }
+
+    #[test]
+    fn 검증_지표는_일곱_줄의_고정_형식으로_낸다() {
+        let root = std::env::temp_dir().join(format!("blockkit-metrics-format-{}", std::process::id()));
+        let metrics = TestMetrics { build_sec: 1.234, passed: 7, failed: 2 };
+        assert_eq!(
+            verify_metrics_lines(&root, &metrics, 3, 4.5),
+            ["[VERIFY-METRICS]", "build_sec=1.23", "test_passed=7", "test_failed=2", "lint_violations=3", "custom_metric=check_sec=4.50", "artifacts=target/check.html"]
+        );
+    }
+
+    #[test]
+    fn 검증_산출물은_있는_파일만_정해진_순서로_적는다() {
+        let root = std::env::temp_dir().join(format!("blockkit-metrics-artifacts-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let docs = root.join("docs/verification");
+        std::fs::create_dir_all(docs.join("specs/Folder.tla")).unwrap();
+        std::fs::create_dir_all(docs.join("statecharts")).unwrap();
+        for file in ["lint-boundary.md", "specs/B.tla", "specs/A.tla", "specs/A.cfg", "statecharts/Z.md", "statecharts/M.md", "statecharts/N.txt"] {
+            std::fs::write(docs.join(file), "").unwrap();
+        }
+        let found = verification_artifacts(&root);
+        std::fs::remove_dir_all(&root).unwrap();
+        assert_eq!(
+            found,
+            [
+                "target/check.html",
+                "docs/verification/lint-boundary.md",
+                "docs/verification/specs/A.tla",
+                "docs/verification/specs/B.tla",
+                "docs/verification/statecharts/M.md",
+                "docs/verification/statecharts/Z.md",
+            ]
+        );
     }
 
     #[test]

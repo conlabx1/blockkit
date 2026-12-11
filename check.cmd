@@ -37,6 +37,11 @@ for %%T in (check studio) do (
       echo ❌ 자체 시험: tools\%%T 의 시험이 실패했습니다.
       exit /b 1
     )
+    cargo clippy --locked --manifest-path "%ROOT%\tools\%%T\Cargo.toml" --all-targets -- -D warnings
+    if errorlevel 1 (
+      echo ❌ 자체 시험: tools\%%T 의 린트가 실패했습니다.
+      exit /b 1
+    )
   )
 )
 exit /b %CODE%

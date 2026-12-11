@@ -503,30 +503,41 @@ fn pretty(unit: &str, name: &str) -> String {
     if unit == "app" { format!("조립(app): {short}") } else { format!("{unit}: {short}") }
 }
 
-/// 시험을 돌린다. 실제로 돌아간 시험을 (블록·통로, 시험 이름) 으로 함께 돌려줘서 「금지 연결」 관문이 쓰게 한다.
-pub fn tests(project: &Project) -> (Gate, Vec<(String, String)>) {
-    let mut executed = Vec::new();
-    let gate = run_tests(project, &mut executed);
-    (gate, executed)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TestMetrics {
+    pub build_sec: f64,
+    pub passed: usize,
+    pub failed: usize,
 }
 
-fn run_tests(project: &Project, executed: &mut Vec<(String, String)>) -> Gate {
+/// 시험을 돌린다. 실제로 돌아간 시험을 (블록·통로, 시험 이름) 으로 함께 돌려줘서 「금지 연결」 관문이 쓰게 한다.
+pub fn tests(project: &Project) -> (Gate, Vec<(String, String)>, TestMetrics) {
+    let mut executed = Vec::new();
+    let (gate, metrics) = run_tests(project, &mut executed);
+    (gate, executed, metrics)
+}
+
+fn run_tests(project: &Project, executed: &mut Vec<(String, String)>) -> (Gate, TestMetrics) {
+    let build_started = Instant::now();
     // --locked: Cargo.toml 과 Cargo.lock 이 어긋나면 멈춘다. 잠금 파일에 없는 부품은 쓸 수 없다.
-    let built = match project.run("cargo", &["test", "--no-run", "--locked", "--workspace", "--message-format=json"], "", BUILD_LIMIT) {
+    let outcome = project.run("cargo", &["test", "--no-run", "--locked", "--workspace", "--message-format=json"], "", BUILD_LIMIT);
+    let build_sec = build_started.elapsed().as_secs_f64();
+    let broken = TestMetrics { build_sec, passed: 0, failed: 1 };
+    let built = match outcome {
         Ok(done) => done,
-        Err(Failure::Timeout) => return fail("시험을 시간 안에 빌드하지 못했습니다.", Vec::new()),
-        Err(Failure::Spawn(error)) => return fail(format!("빌드 도구(cargo)를 실행하지 못했습니다({error})."), Vec::new()),
+        Err(Failure::Timeout) => return (fail("시험을 시간 안에 빌드하지 못했습니다.", Vec::new()), broken),
+        Err(Failure::Spawn(error)) => return (fail(format!("빌드 도구(cargo)를 실행하지 못했습니다({error})."), Vec::new()), broken),
     };
     let messages = json_lines(&built.stdout);
     if built.code != Some(0) {
         if built.stderr.contains("--locked") {
-            return fail("Cargo.toml 과 Cargo.lock 이 서로 맞지 않습니다. 에이전트에게 「Cargo.lock 을 맞춰 줘」라고 말하면 됩니다.", Vec::new());
+            return (fail("Cargo.toml 과 Cargo.lock 이 서로 맞지 않습니다. 에이전트에게 「Cargo.lock 을 맞춰 줘」라고 말하면 됩니다.", Vec::new()), broken);
         }
         let found = diagnostics(&messages);
-        return fail("시험을 빌드하지 못했습니다(설명은 도구가 낸 영어 원문입니다).", if found.is_empty() { last_lines(&built.stderr, 3) } else { found });
+        return (fail("시험을 빌드하지 못했습니다(설명은 도구가 낸 영어 원문입니다).", if found.is_empty() { last_lines(&built.stderr, 3) } else { found }), broken);
     }
     // 시험은 시험 실행 파일을 직접 불러서 하나씩 돌린다. 한꺼번에 돌리면 시험이 화면에 쓴 글자와 결과 줄을 가를 수 없다.
-    let (mut listed, mut failed, mut dodged) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut listed, mut failed, mut dodged, mut list_errors) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for message in &messages {
         let (Some(program), Some(manifest)) = (message["executable"].as_str(), message["manifest_path"].as_str()) else { continue };
         if message["reason"] != "compiler-artifact" || message["profile"]["test"] != true {
@@ -538,7 +549,7 @@ fn run_tests(project: &Project, executed: &mut Vec<(String, String)>) -> Gate {
             Some(done.stdout.lines().filter_map(|line| line.strip_suffix(": test")).map(str::to_string).collect())
         };
         let (Some(all), Some(ignored)) = (list(&[]), list(&["--ignored"])) else {
-            failed.push(format!("{unit}: 시험 목록을 읽지 못했습니다."));
+            list_errors.push(format!("{unit}: 시험 목록을 읽지 못했습니다."));
             continue;
         };
         for name in all {
@@ -578,15 +589,18 @@ fn run_tests(project: &Project, executed: &mut Vec<(String, String)>) -> Gate {
             idle.push(dir);
         }
     }
-    let mut details: Vec<String> = failed.iter().map(|test| format!("실패: {test}")).collect();
+    let mut details: Vec<String> = list_errors.iter().chain(&failed).map(|test| format!("실패: {test}")).collect();
     details.extend(dodged.iter().map(|test| format!("건너뜀: {test}")));
     details.extend(missing.iter().map(|test| format!("돌지 않음: {test}. 파일이 mod 선언으로 이어져 있는지 봅니다.")));
     details.extend(idle.iter().map(|dir| format!("{dir}: 실행된 시험이 없습니다.")));
+    let passed = executed.len().saturating_sub(failed.len());
+    let failed_count = failed.len() + list_errors.len() + dodged.len() + missing.len() + idle.len();
+    let metrics = TestMetrics { build_sec, passed, failed: failed_count };
     if details.is_empty() {
-        return pass(format!("{}개 통과", executed.len()));
+        return (pass(format!("{}개 통과", executed.len())), metrics);
     }
-    let summary = format!("{}개 가운데 실패 {}개, 건너뛴 시험 {}개, 돌지 않은 시험 {}개, 시험이 없는 곳 {}개", executed.len(), failed.len(), dodged.len(), missing.len(), idle.len());
-    fail(summary, details)
+    let summary = format!("{}개 가운데 실패 {}개, 건너뛴 시험 {}개, 돌지 않은 시험 {}개, 시험이 없는 곳 {}개", executed.len(), failed.len() + list_errors.len(), dodged.len(), missing.len(), idle.len());
+    (fail(summary, details), metrics)
 }
 
 pub fn links(project: &Project, executed: &[(String, String)]) -> Gate {
@@ -684,8 +698,108 @@ fn single_lint(lint: &str) -> bool {
     !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_') && !LINT_GROUPS.contains(&lint)
 }
 
+const SPECS: &str = "docs/verification/specs/";
+const FEATURE_MAP: &str = "docs/verification/feature-map.md";
+
+fn is_state(word: &str) -> bool {
+    word.starts_with(|letter: char| letter.is_ascii_uppercase()) && word.chars().all(|letter| letter.is_ascii_alphanumeric() || letter == '_')
+}
+
+fn state_names(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|letter: char| !(letter.is_ascii_alphanumeric() || letter == '_')).filter(|word| is_state(word))
+}
+
+fn ident(letter: char) -> bool {
+    letter.is_ascii_alphanumeric() || letter == '_'
+}
+
+fn whole_words<'a>(text: &'a str, word: &'a str) -> impl Iterator<Item = usize> + 'a {
+    text.match_indices(word).map(|(at, _)| at).filter(move |&at| !text[..at].ends_with(ident) && !text[at + word.len()..].starts_with(ident))
+}
+
+fn tla_states(text: &str) -> BTreeSet<String> {
+    let code = text.lines().filter(|line| !line.trim_start().starts_with("\\*")).collect::<Vec<_>>().join("\n");
+    let name = "PublicStates";
+    let inner = whole_words(&code, name)
+        .find_map(|at| code[at + name.len()..].trim_start().strip_prefix("==")?.trim_start().strip_prefix('{')?.split_once('}'))
+        .map_or("", |(inner, _)| inner);
+    inner.split('"').skip(1).step_by(2).filter(|word| is_state(word)).map(str::to_string).collect()
+}
+
+fn chart_states(text: &str) -> BTreeSet<String> {
+    let mut states = BTreeSet::new();
+    let (mut fenced, mut diagram) = (false, false);
+    for line in text.lines().map(str::trim) {
+        if let Some(language) = line.strip_prefix("```") {
+            fenced = !fenced && language.trim() == "mermaid";
+            diagram = false;
+        } else if fenced && line.starts_with("stateDiagram-v2") {
+            diagram = true;
+        } else if diagram && let Some((left, right)) = line.split_once("-->") {
+            let right = right.split_once(':').map_or(right, |(state, _)| state);
+            states.extend([left, right].into_iter().filter_map(|side| state_names(side).next()).map(str::to_string));
+        }
+    }
+    states
+}
+
+fn map_states(text: &str, module: &str) -> BTreeSet<String> {
+    let mut states = BTreeSet::new();
+    let mut column = None;
+    for line in text.lines().map(str::trim) {
+        let Some(row) = line.strip_prefix('|') else {
+            column = None;
+            continue;
+        };
+        let cells: Vec<&str> = row.trim_end_matches('|').split('|').collect();
+        if let Some(at) = cells.iter().position(|cell| cell.contains("관련 상태 이름")) {
+            column = Some(at);
+        } else if whole_words(line, module).next().is_some() && let Some(cell) = column.and_then(|at| cells.get(at)) {
+            states.extend(state_names(cell).map(str::to_string));
+        }
+    }
+    states
+}
+
+fn state_vocabulary_drift(project: &Project) -> Vec<String> {
+    let mut problems = Vec::new();
+    let read = |rel: &str| fs::read_to_string(project.root.join(rel)).ok();
+    let modules: Vec<&str> = project.files().filter_map(|file| file.strip_prefix(SPECS)?.strip_suffix(".tla")).filter(|name| !name.contains('/')).collect();
+    for module in modules {
+        let spec = format!("{SPECS}{module}.tla");
+        let tla = tla_states(&read(&spec).unwrap_or_default());
+        if tla.is_empty() {
+            problems.push(format!("{spec}: 「PublicStates == {{\"상태\", ...}}」 정의에서 대표 상태 이름을 찾지 못했습니다."));
+            continue;
+        }
+        let chart = format!("docs/verification/statecharts/{module}.md");
+        let sides = [
+            (chart.as_str(), read(&chart).map(|text| chart_states(&text)), "mermaid stateDiagram-v2 의 전이(-->) 줄"),
+            (FEATURE_MAP, read(FEATURE_MAP).map(|text| map_states(&text, module)), "「관련 상태 이름」 열"),
+        ];
+        for (file, states, place) in sides {
+            let Some(states) = states else {
+                problems.push(format!("{file}: 파일이 없거나 읽지 못해서 {spec} 의 대표 상태 이름과 맞춰 보지 못했습니다."));
+                continue;
+            };
+            if states.is_empty() {
+                problems.push(format!("{file}: {place}에서 {module} 의 대표 상태 이름을 찾지 못했습니다."));
+                continue;
+            }
+            let missing: Vec<&str> = tla.difference(&states).map(String::as_str).collect();
+            let extra: Vec<&str> = states.difference(&tla).map(String::as_str).collect();
+            let list = |names: &[&str]| if names.is_empty() { "없음".to_string() } else { names.join(", ") };
+            if !missing.is_empty() || !extra.is_empty() {
+                problems.push(format!("{file}: {module} 의 대표 상태 이름이 {spec} 의 PublicStates 와 다릅니다. 빠진 상태: {}. 여분 상태: {}.", list(&missing), list(&extra)));
+            }
+        }
+    }
+    problems
+}
+
 pub fn patterns(project: &Project) -> Gate {
     let mut problems = project.manifests.config.clone();
+    problems.extend(state_vocabulary_drift(project));
     // 예외는 프로젝트 안의 파일 하나에 검사 이름 하나씩만 받는다.
     for (file, lints) in &project.exceptions {
         if !file.chars().all(|letter| letter.is_alphanumeric() || "._/-".contains(letter)) || !project.is_file(file) {

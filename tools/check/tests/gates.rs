@@ -1043,6 +1043,87 @@ fn 취약한_외부_부품은_실패하지만_훅은_막지_않는다() {
 }
 
 #[test]
+fn 검증_지표는_관문_줄_뒤_결과_줄_앞에_나오고_있는_산출물만_적는다() {
+    let project = Project::new();
+    project.write("tools/check/Cargo.lock", "version = 4\n");
+    script(&project.dir.join("bin/cargo-audit"), "#!/bin/sh\necho '{\"vulnerabilities\":{\"list\":[]}}'\n");
+    let front = format!("{}:{}", project.dir.join("bin").display(), path());
+    let (code, output) = project.check_with(&[], "", &[("PATH", &front)]);
+    assert_eq!(code, 0, "{output}");
+    let metrics = output.find("\n[VERIFY-METRICS]\n").expect(&output);
+    assert!(output.find("✅ 의존성").unwrap() < metrics && metrics < output.find("\n결과:").unwrap(), "{output}");
+    for text in ["\nbuild_sec=", "\ntest_passed=4\n", "\ntest_failed=0\n", "\nlint_violations=0\n", "\ncustom_metric=check_sec=", "\nartifacts=target/check.html\n"] {
+        assert!(output.contains(text), "「{text}」 가 없다:\n{output}");
+    }
+    assert!(output.ends_with("\n결과: 전부 통과\n"), "{output}");
+
+    project.write("docs/verification/feature-map.md", "");
+    project.write("docs/verification/specs/Sample.tla", "");
+    project.write("docs/verification/statecharts/Sample.md", "");
+    let (_, output) = project.check();
+    assert!(
+        output.contains("\nartifacts=target/check.html,docs/verification/feature-map.md,docs/verification/specs/Sample.tla,docs/verification/statecharts/Sample.md\n"),
+        "{output}"
+    );
+}
+
+const SPEC: &str = "docs/verification/specs/Sample.tla";
+const CHART: &str = "docs/verification/statecharts/Sample.md";
+const MAP: &str = "docs/verification/feature-map.md";
+
+fn write_vocabulary(project: &Project) {
+    project.write(SPEC, "---- MODULE Sample ----\nPublicStates == {\"Idle\", \"Running\",\n    \"Verified\"}\nInit == TRUE\n====\n");
+    project.write(CHART, "# Sample\n\n```mermaid\nstateDiagram-v2\n    [*] --> Idle\n    Idle --> Running : 시작 (Begin)\n    Running --> Verified : 끝\n    Verified --> [*]\n```\n");
+    project.write(
+        MAP,
+        "# 기능 지도\n\n| ID | 기능 이름 | 관련 상태 이름 (TLA+·상태차트 동일) | 아티팩트 경로 |\n|---|---|---|---|\n| F-01 | 인사 | 단일 호출(해당 없음) | blocks/greet |\n| F-02 | Sample 실행 | Idle -> Running -> Verified | docs/verification/specs/Sample.tla |\n",
+    );
+}
+
+fn lint_violations(output: &str) -> usize {
+    output.split("\nlint_violations=").nth(1).and_then(|rest| rest.lines().next()).and_then(|count| count.parse().ok()).expect(output)
+}
+
+#[test]
+fn 대표_상태_이름이_명세와_상태_차트와_기능_지도에서_같으면_패턴_관문이_통과한다() {
+    let project = Project::new();
+    write_vocabulary(&project);
+    let output = project.passes();
+    assert!(output.contains("✅ 패턴"), "{output}");
+    assert_eq!(lint_violations(&output), 0, "{output}");
+
+    project.edit(SPEC, "PublicStates ==", "\\* PublicStates == {\"Ghost\"}\nOldPublicStates == {\"Old\"}\nPublicStates ==");
+    project.append(MAP, "| F-03 | 확장 | Paused | docs/verification/specs/SampleExtra.tla |\n");
+    let output = project.passes();
+    assert!(output.contains("✅ 패턴"), "{output}");
+    assert_eq!(lint_violations(&output), 0, "{output}");
+}
+
+#[test]
+fn 대표_상태_이름이_세_파일_사이에서_어긋나면_패턴_관문이_실패한다() {
+    let project = Project::new();
+    let cases: [(&str, &str, &str, &[&str]); 5] = [
+        (SPEC, "\"Verified\"}", "\"Verified\", \"Paused\"}", &[CHART, MAP, "빠진 상태: Paused. 여분 상태: 없음."]),
+        (SPEC, "\"Idle\", \"Running\",", "\"Idle\",", &[CHART, MAP, "빠진 상태: 없음. 여분 상태: Running."]),
+        (CHART, "Verified", "Done", &[CHART, "빠진 상태: Verified. 여분 상태: Done."]),
+        (MAP, "Idle -> Running -> Verified", "Idle -> Verified", &[MAP, "빠진 상태: Running. 여분 상태: 없음."]),
+        (MAP, "-> Verified", "-> Finished", &[MAP, "빠진 상태: Verified. 여분 상태: Finished."]),
+    ];
+    for (file, old, new, expected) in cases {
+        write_vocabulary(&project);
+        project.edit(file, old, new);
+        let output = project.fails("패턴", expected);
+        assert!(lint_violations(&output) >= 1, "{output}");
+    }
+    for file in [CHART, MAP] {
+        write_vocabulary(&project);
+        project.remove(file);
+        let output = project.fails("패턴", &[&format!("{file}: 파일이 없거나 읽지 못해서 {SPEC} 의 대표 상태 이름과 맞춰 보지 못했습니다.")]);
+        assert!(lint_violations(&output) >= 1, "{output}");
+    }
+}
+
+#[test]
 fn 의존성_점검은_도구의_답을_읽어서_통과와_실패와_점검_못_함을_가린다() {
     // 인터넷 없이도 돌게, 받은 인자를 적어 두고 정해 준 대로 답하는 가짜 도구를 PATH 의 앞에 둔다.
     let project = Project::new();
@@ -1402,7 +1483,7 @@ fn 실행기는_지킴이의_답을_그대로_전하고_답이_없으면_아무�
 
 #[test]
 fn 실행기는_자체_시험을_부탁받으면_점검_뒤에_도구의_시험을_돌리고_실패를_1로_알린다() {
-    let answer = "[ \"$1\" = test ] && [ -e \"$HOME/fail-test\" ] && exit 101\n[ \"$1\" = test ] && exit 0\nprintf '결과: 점검하지 못한 항목이 있습니다.\\n'\nexit 2";
+    let answer = "case $1 in test | clippy) [ -e \"$HOME/fail-$1\" ] && exit 101; exit 0 ;; esac\nprintf '결과: 점검하지 못한 항목이 있습니다.\\n'\nexit 2";
     let launcher = Launcher::new(answer);
     for tool in ["check", "studio"] {
         fs::create_dir_all(launcher.root().join("tools").join(tool)).unwrap();
@@ -1411,15 +1492,25 @@ fn 실행기는_자체_시험을_부탁받으면_점검_뒤에_도구의_시험�
     assert_eq!(launcher.run(&["--self-test"], ""), (2, "결과: 점검하지 못한 항목이 있습니다.\n".to_string()));
     let root = launcher.recorded("cwd").trim().to_string();
     let run = format!("run --locked --quiet --manifest-path tools/check/Cargo.toml -- --root {root} --self-test\n");
-    let tests = "test --locked --manifest-path tools/check/Cargo.toml\ntest --locked --manifest-path tools/studio/Cargo.toml\n";
-    assert_eq!(launcher.recorded("calls"), format!("{run}{tests}"));
+    let test = |tool: &str| format!("test --locked --manifest-path tools/{tool}/Cargo.toml\n");
+    let clippy = |tool: &str| format!("clippy --locked --manifest-path tools/{tool}/Cargo.toml --all-targets -- -D warnings\n");
+    assert_eq!(launcher.recorded("calls"), format!("{run}{}{}{}{}", test("check"), clippy("check"), test("studio"), clippy("studio")));
 
     fs::remove_file(launcher.dir.join("calls")).unwrap();
     fs::write(launcher.dir.join("fail-test"), "").unwrap();
     let (code, output) = launcher.run(&["--self-test"], "");
     assert_eq!(code, 1, "{output}");
     assert!(output.contains("❌ 자체 시험: tools/check 의 시험이 실패했습니다."), "{output}");
-    assert_eq!(launcher.recorded("calls"), format!("{run}test --locked --manifest-path tools/check/Cargo.toml\n"));
+    assert_eq!(launcher.recorded("calls"), format!("{run}{}", test("check")));
+
+    fs::remove_file(launcher.dir.join("calls")).unwrap();
+    fs::remove_file(launcher.dir.join("fail-test")).unwrap();
+    fs::write(launcher.dir.join("fail-clippy"), "").unwrap();
+    let (code, output) = launcher.run(&["--self-test"], "");
+    assert_eq!(code, 1, "{output}");
+    assert!(output.contains("❌ 자체 시험: tools/check 의 린트가 실패했습니다."), "{output}");
+    assert_eq!(launcher.recorded("calls"), format!("{run}{}{}", test("check"), clippy("check")));
+    fs::remove_file(launcher.dir.join("fail-clippy")).unwrap();
 
     fs::remove_file(launcher.dir.join("calls")).unwrap();
     let mut command = Command::new("/bin/sh");
@@ -1431,6 +1522,66 @@ fn 실행기는_자체_시험을_부탁받으면_점검_뒤에_도구의_시험�
     fs::remove_file(launcher.dir.join("calls")).unwrap();
     assert_eq!(launcher.run(&[], "").0, 2);
     assert_eq!(launcher.recorded("calls"), format!("run --locked --quiet --manifest-path tools/check/Cargo.toml -- --root {root}\n"));
+}
+
+#[test]
+fn 실행기는_자체_시험에서_tla_기본_설정이_0이고_반례_설정이_12로_끝나야_통과로_본다() {
+    let launcher = Launcher::new("printf '결과: 전부 통과\\n'");
+    let specs = launcher.root().join("docs/verification/specs");
+    fs::create_dir_all(&specs).unwrap();
+    for name in ["SnapshotRestore.tla", "SnapshotRestore.cfg", "SnapshotRestore_sanity.cfg", "SnapshotRestore_bug.cfg"] {
+        fs::write(specs.join(name), "").unwrap();
+    }
+    fs::create_dir_all(launcher.dir.join(".cache/proof-skills")).unwrap();
+    fs::write(launcher.dir.join(".cache/proof-skills/tla2tools.jar"), "").unwrap();
+    let java = "for arg; do case $arg in *.cfg) cfg=${arg##*/} ;; esac; done\necho \"${cfg:-sany}\" >> \"$HOME/java\"\n[ -z \"$cfg\" ] && exit 0\nexit \"$(cat \"$HOME/code-$cfg\")\"";
+    script(&launcher.dir.join("bin/java"), &format!("#!/bin/sh\n{java}\n"));
+    let run = |base: &str, sanity: &str, bug: &str| {
+        for (cfg, code) in [("SnapshotRestore.cfg", base), ("SnapshotRestore_sanity.cfg", sanity), ("SnapshotRestore_bug.cfg", bug)] {
+            fs::write(launcher.dir.join(format!("code-{cfg}")), code).unwrap();
+        }
+        let _ = fs::remove_file(launcher.dir.join("java"));
+        let (code, output) = launcher.run(&["--self-test"], "");
+        (code, output, launcher.recorded("java"))
+    };
+    let failure = "❌ 자체 시험: TLA+ 모델 검증이 실패했습니다.";
+
+    let (code, output, calls) = run("0", "12", "12");
+    assert_eq!((code, output.as_str()), (0, "결과: 전부 통과\n"));
+    assert_eq!(calls, "sany\nSnapshotRestore.cfg\nSnapshotRestore_sanity.cfg\nSnapshotRestore_bug.cfg\n");
+
+    let (code, output, calls) = run("12", "12", "12");
+    assert_eq!(code, 1, "{output}");
+    assert!(output.contains(failure), "{output}");
+    assert_eq!(calls, "sany\nSnapshotRestore.cfg\n");
+
+    for (sanity, bug) in [("12", "0"), ("0", "12")] {
+        let (code, output, _) = run("0", sanity, bug);
+        assert_eq!(code, 1, "{output}");
+        assert!(output.contains(failure), "{output}");
+    }
+}
+
+#[test]
+fn 실행기는_정적_감사를_부탁받으면_감사_도구에_허용_플래그만_넘기고_실패를_1로_알린다() {
+    let launcher = Launcher::new("printf '결과: 점검하지 못한 항목이 있습니다.\\n'\nexit 2");
+    let (code, output) = launcher.run(&["--static-audit", "--allow-new-md"], "");
+    assert_eq!(code, 2, "{output}");
+    assert!(output.ends_with("결과: 점검하지 못한 항목이 있습니다.\n⚠️ 정적 감사: chain-home-guard 를 찾지 못해 건너뛰었습니다.\n"), "{output}");
+
+    let guard = "printf '%s\\n' \"$@\" > \"$HOME/audit\"\n[ -e \"$HOME/fail-audit\" ] && exit 1\nexit 0";
+    script(&launcher.dir.join(".gemini/config/plugins/chain-home/bin/chain-home-guard"), &format!("#!/bin/sh\n{guard}\n"));
+    let (code, output) = launcher.run(&["--static-audit", "--allow-new-md", "--unknown"], "");
+    assert_eq!(code, 2, "{output}");
+    assert!(!output.contains("정적 감사"), "{output}");
+    let root = launcher.recorded("cwd").trim().to_string();
+    assert_eq!(launcher.recorded("audit"), format!("static-audit\n{root}\n--allow-new-md\n"));
+
+    fs::write(launcher.dir.join("fail-audit"), "").unwrap();
+    let (code, output) = launcher.run(&["--static-audit"], "");
+    assert_eq!(code, 1, "{output}");
+    assert!(output.contains("❌ 정적 감사: chain-home-guard static-audit 가 실패했습니다."), "{output}");
+    assert_eq!(launcher.recorded("audit"), format!("static-audit\n{root}\n"));
 }
 
 #[test]

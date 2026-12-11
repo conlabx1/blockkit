@@ -5,6 +5,7 @@
 #         ./check --hook [이름]     답을 끝낼 때 도는 훅으로 쓴다. 이름은 codex, hermes, antigravity 이고 없으면 Claude Code 다.
 #         ./check --guard <이름>    도구를 쓰기 직전에 도는 훅으로 쓴다. 틀 파일을 고치는 호출을 막는다.
 #         ./check --self-test       점검 뒤에 tools/check 와 tools/studio 의 시험도 돌린다. 시험이 실패하면 1 로 끝난다.
+#         ./check --static-audit [--allow-new-md] ...  점검 뒤에 chain-home-guard static-audit 를 돌린다. 실패하면 1 로 끝난다.
 #
 # 종료 코드: 0 전부 통과, 1 실패 있음(점검을 시작하지 못한 것도 실패다), 2 실패는 없지만 점검하지 못한 항목 있음.
 # 훅으로 불리면 결과를 JSON 한 줄로만 알리고 항상 0 으로 끝난다(훅에서는 종료 코드 2 가 차단으로 읽힌다).
@@ -17,6 +18,8 @@ cd "$root" || exit 1
 hook=
 guard=
 selftest=
+static_audit=
+audit_flags=
 dialect=
 prev=
 for arg in "$@"; do
@@ -24,6 +27,15 @@ for arg in "$@"; do
     [ "$arg" = --hook ] && hook=1
     [ "$arg" = --guard ] && guard=1
     [ "$arg" = --self-test ] && selftest=1
+    case $prev in
+    --hook | --guard | --root | --limit) ;;
+    *)
+        case $arg in
+        --static-audit) static_audit=1 ;;
+        --allow-new-md) audit_flags="$audit_flags $arg" ;;
+        esac
+        ;;
+    esac
     prev=$arg
 done
 input=
@@ -155,7 +167,58 @@ $output" in
                     printf '❌ 자체 시험: tools/%s 의 시험이 실패했습니다.\n' "$tool"
                     exit 1
                 }
+                BLOCKKIT_IN_SELF_TEST=1 "$cargo" clippy --locked --manifest-path "tools/$tool/Cargo.toml" --all-targets -- -D warnings || {
+                    printf '❌ 자체 시험: tools/%s 의 린트가 실패했습니다.\n' "$tool"
+                    exit 1
+                }
             done
+            if [ -f tools/studio/tests/ui.test.mjs ] && [ -f tools/studio/src/ui.js ]; then
+                node_bin=$(command -v node 2>/dev/null) || node_bin=
+                for candidate in /opt/homebrew/bin/node /usr/local/bin/node; do
+                    [ -z "$node_bin" ] && [ -x "$candidate" ] && node_bin=$candidate
+                done
+                if [ -n "$node_bin" ]; then
+                    "$node_bin" --check tools/studio/src/ui.js && "$node_bin" --test tools/studio/tests/ui.test.mjs || {
+                        printf '❌ 자체 시험: 공방 화면 시험이 실패했습니다.\n'
+                        exit 1
+                    }
+                fi
+            fi
+            tla_jar=${TLA2TOOLS_JAR:-$HOME/.cache/proof-skills/tla2tools.jar}
+            if [ -f docs/verification/specs/SnapshotRestore.tla ] && [ -f docs/verification/specs/SnapshotRestore.cfg ] && [ -f "$tla_jar" ] && command -v java >/dev/null 2>&1; then
+                tlc_tmp=$(mktemp -d "${TMPDIR:-/tmp}/blockkit-tlc.XXXXXX") || {
+                    printf '❌ 자체 시험: TLA+ 모델 검증이 실패했습니다.\n'
+                    exit 1
+                }
+                java -cp "$tla_jar" tla2sany.SANY docs/verification/specs/SnapshotRestore.tla &&
+                    java -XX:+UseParallelGC -cp "$tla_jar" tlc2.TLC -workers auto -noGenerateSpecTE -metadir "$tlc_tmp" -config docs/verification/specs/SnapshotRestore.cfg docs/verification/specs/SnapshotRestore.tla
+                tlc_code=$?
+                for bad in sanity bug; do
+                    [ "$tlc_code" -eq 0 ] || break
+                    java -XX:+UseParallelGC -cp "$tla_jar" tlc2.TLC -workers auto -noGenerateSpecTE -metadir "$tlc_tmp/$bad" -config "docs/verification/specs/SnapshotRestore_$bad.cfg" docs/verification/specs/SnapshotRestore.tla >/dev/null 2>&1
+                    [ "$?" -eq 12 ] || tlc_code=1
+                done
+                rm -rf "$tlc_tmp"
+                [ "$tlc_code" -eq 0 ] || {
+                    printf '❌ 자체 시험: TLA+ 모델 검증이 실패했습니다.\n'
+                    exit 1
+                }
+            fi
+        fi
+        if [ -n "$static_audit" ] || { [ -n "$selftest" ] && [ "${BLOCKKIT_IN_SELF_TEST:-0}" != 1 ]; }; then
+            guard_bin=${CHAIN_HOME_GUARD:-$HOME/.gemini/config/plugins/chain-home/bin/chain-home-guard}
+            if [ -x "$guard_bin" ]; then
+                set -f
+                "$guard_bin" static-audit "$root" $audit_flags
+                audit_code=$?
+                set +f
+                [ "$audit_code" -ne 0 ] && {
+                    printf '❌ 정적 감사: chain-home-guard static-audit 가 실패했습니다.\n'
+                    exit 1
+                }
+            elif [ -n "$static_audit" ]; then
+                printf '⚠️ 정적 감사: chain-home-guard 를 찾지 못해 건너뛰었습니다.\n'
+            fi
         fi
         exit "$code"
         ;;
