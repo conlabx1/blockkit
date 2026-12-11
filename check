@@ -4,6 +4,7 @@
 # 사용법: ./check                   사람이 읽는 결과를 출력한다.
 #         ./check --hook [이름]     답을 끝낼 때 도는 훅으로 쓴다. 이름은 codex, hermes, antigravity 이고 없으면 Claude Code 다.
 #         ./check --guard <이름>    도구를 쓰기 직전에 도는 훅으로 쓴다. 틀 파일을 고치는 호출을 막는다.
+#         ./check --self-test       점검 뒤에 tools/check 와 tools/studio 의 시험도 돌린다. 시험이 실패하면 1 로 끝난다.
 #
 # 종료 코드: 0 전부 통과, 1 실패 있음(점검을 시작하지 못한 것도 실패다), 2 실패는 없지만 점검하지 못한 항목 있음.
 # 훅으로 불리면 결과를 JSON 한 줄로만 알리고 항상 0 으로 끝난다(훅에서는 종료 코드 2 가 차단으로 읽힌다).
@@ -15,12 +16,14 @@ cd "$root" || exit 1
 
 hook=
 guard=
+selftest=
 dialect=
 prev=
 for arg in "$@"; do
     case $prev in --hook | --guard) case $arg in codex | hermes | antigravity) dialect=$arg ;; esac ;; esac
     [ "$arg" = --hook ] && hook=1
     [ "$arg" = --guard ] && guard=1
+    [ "$arg" = --self-test ] && selftest=1
     prev=$arg
 done
 input=
@@ -74,7 +77,7 @@ guarded() {
     case $dialect in
     codex) printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' "$reason" ;;
     antigravity) printf '{"decision":"deny","reason":"%s"}\n' "$reason" ;;
-    hermes) printf '{"decision":"block","reason":"%s"}\n' "$reason" ;;
+    *) printf '{"decision":"block","reason":"%s"}\n' "$reason" ;;
     esac
     exit 0
 }
@@ -142,9 +145,19 @@ $output" in
 결과:'*)
         printf '%s\n' "$output"
         case $code in
-        0 | 2) exit "$code" ;;
+        0 | 2) ;;
+        *) exit 1 ;;
         esac
-        exit 1
+        if [ -n "$selftest" ] && [ "${BLOCKKIT_IN_SELF_TEST:-0}" != 1 ]; then
+            for tool in check studio; do
+                [ -f "tools/$tool/Cargo.toml" ] || continue
+                BLOCKKIT_IN_SELF_TEST=1 "$cargo" test --locked --manifest-path "tools/$tool/Cargo.toml" || {
+                    printf '❌ 자체 시험: tools/%s 의 시험이 실패했습니다.\n' "$tool"
+                    exit 1
+                }
+            done
+        fi
+        exit "$code"
         ;;
     esac
 fi

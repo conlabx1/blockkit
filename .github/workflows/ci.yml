@@ -1,0 +1,48 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  unix:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustc --version && cargo clippy --version
+      - run: cargo install --locked cargo-audit --version 0.23.0
+      - run: ./check --self-test
+      - run: cargo clippy --locked --manifest-path tools/check/Cargo.toml --all-targets -- -D warnings
+      - run: cargo clippy --locked --manifest-path tools/studio/Cargo.toml --all-targets -- -D warnings
+      - run: if [ -f tools/studio/tests/ui.test.mjs ]; then node --check tools/studio/src/ui.js && node --test tools/studio/tests/ui.test.mjs; fi
+      - run: cargo run --locked -q -p app -- 하늘
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          rustc --version
+          cargo clippy --version
+      - run: cargo test --locked --manifest-path tools/check/Cargo.toml --bins
+      - run: cargo test --locked --manifest-path tools/studio/Cargo.toml
+      - run: cargo clippy --locked --manifest-path tools/check/Cargo.toml --all-targets -- -D warnings
+      - run: cargo clippy --locked --manifest-path tools/studio/Cargo.toml --all-targets -- -D warnings
+      - run: |
+          .\check.cmd --offline
+          if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 2) { exit 1 }
+          exit 0

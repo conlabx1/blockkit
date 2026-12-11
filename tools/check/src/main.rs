@@ -192,6 +192,16 @@ fn report(hook: Option<Harness>, code: u8, output: &str) -> u8 {
     0
 }
 
+fn guard_outcome(harness: &str, root: Option<&str>, home: &Path, input: Result<&str, ()>) -> Option<String> {
+    let Some(root) = root.filter(|root| !root.trim().is_empty()) else {
+        return Some("점검할 폴더(--root)가 없는 도구 호출".to_string());
+    };
+    match input.ok().filter(|text| !text.trim().is_empty()).map(serde_json::from_str::<Value>) {
+        Some(Ok(data)) => guard::Guard::new(Path::new(root), home).judge(harness, &data),
+        _ => Some("읽지 못한 도구 호출".to_string()),
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let flag = |name: &str| args.iter().any(|arg| arg == name);
@@ -199,15 +209,10 @@ fn main() -> ExitCode {
     let hook = harness_of(&args);
     if let Some(at) = args.iter().position(|arg| arg == "--guard") {
         let mut input = String::new();
-        let _ = std::io::stdin().read_to_string(&mut input);
+        let read = std::io::stdin().read_to_string(&mut input).map(|_| input.as_str()).map_err(|_| ());
         let harness = args.get(at + 1).map_or("", String::as_str);
         let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_default();
-        let found = match serde_json::from_str::<Value>(&input) {
-            Ok(data) => value("--root").and_then(|root| guard::Guard::new(Path::new(root), &home).judge(harness, &data)),
-            Err(_) if !input.trim().is_empty() && ["codex", "hermes", "antigravity"].contains(&harness) => Some("읽지 못한 도구 호출".to_string()),
-            Err(_) => None,
-        };
-        if let Some(path) = found {
+        if let Some(path) = guard_outcome(harness, value("--root").map(String::as_str), &home, read) {
             println!("{}", guard::reply(harness, &path));
         }
         return ExitCode::SUCCESS;
@@ -242,6 +247,31 @@ mod tests {
     fn 줄을_바꾸거나_숨는_글자는_물음표로_바꾼다() {
         assert_eq!(clean("가\n나\r다\u{1b}[2K라\u{2028}마\u{202e}바\u{200b}사"), "가?나?다?[2K라?마?바?사");
         assert_eq!(clean("✅ ⚠️ 한글 abc ―「」"), "✅ ⚠️ 한글 abc ―「」");
+    }
+
+    #[test]
+    fn 지킴이는_판정할_수_없는_호출을_막고_안전한_호출만_통과시킨다() {
+        let home = Path::new("/u");
+        let root = Some("/p/my project");
+        let safe = [
+            ("codex", json!({"tool_name": "Bash", "cwd": "/p/my project", "tool_input": {"command": "ls"}}).to_string()),
+            ("hermes", json!({"tool_name": "terminal", "tool_input": {"command": "ls"}}).to_string()),
+            ("antigravity", json!({"toolCall": {"name": "run_command", "args": {"CommandLine": "ls"}}}).to_string()),
+        ];
+        for (harness, input) in &safe {
+            assert_eq!(guard_outcome(harness, root, home, Ok(input.as_str())), None, "{harness}");
+            for missing in [None, Some(""), Some("  \n")] {
+                assert_eq!(guard_outcome(harness, missing, home, Ok(input.as_str())).as_deref(), Some("점검할 폴더(--root)가 없는 도구 호출"), "{harness} {missing:?}");
+            }
+        }
+        for harness in ["codex", "hermes", "antigravity", "claude", "unknown"] {
+            for input in [Err(()), Ok(""), Ok(" \n"), Ok("{\"tool_name\": \"Bash\""), Ok("not json")] {
+                assert_eq!(guard_outcome(harness, root, home, input).as_deref(), Some("읽지 못한 도구 호출"), "{harness} {input:?}");
+            }
+        }
+        for harness in ["claude", "unknown", ""] {
+            assert_eq!(guard_outcome(harness, root, home, Ok(safe[0].1.as_str())).as_deref(), Some("지원하지 않는 하네스"), "{harness}");
+        }
     }
 
     const FAILED: &str = "❌ 카드: 1건\n\n결과: 실패 1개\n";

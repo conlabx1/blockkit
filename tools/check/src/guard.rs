@@ -1,5 +1,6 @@
 use serde_json::{Value, json};
 use std::cell::Cell;
+use std::collections::BTreeSet;
 use std::fs;
 #[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
@@ -399,7 +400,8 @@ fn short(word: &str, takers: &str) -> Option<char> {
 fn suffixes(address: &str) -> Vec<String> {
     let path = address.split(['?', '#']).next().unwrap_or(address);
     let parts: Vec<&str> = path.split('/').collect();
-    (0..parts.len()).map(|from| parts[from..parts.len().min(from + 3)].join("/")).collect()
+    let mut seen = BTreeSet::new();
+    (0..parts.len()).map(|from| parts[from..parts.len().min(from + 3)].join("/")).filter(|candidate| seen.insert(candidate.clone())).collect()
 }
 
 fn normalize(path: &Path) -> PathBuf {
@@ -417,10 +419,9 @@ fn normalize(path: &Path) -> PathBuf {
 }
 
 fn resolve(full: &Path) -> Option<PathBuf> {
-    let mut existing = full;
-    while fs::symlink_metadata(existing).is_err() {
-        existing = existing.parent()?;
-    }
+    let ancestors: Vec<&Path> = full.ancestors().collect::<Vec<_>>().into_iter().rev().collect();
+    let idx = ancestors.partition_point(|path| fs::symlink_metadata(path).is_ok());
+    let existing = *ancestors.get(idx.checked_sub(1)?)?;
     Some(existing.canonicalize().ok()?.join(full.strip_prefix(existing).ok()?))
 }
 
@@ -433,6 +434,318 @@ fn identity(path: &Path) -> Option<(u64, u64)> {
     {
         let _ = path;
         None
+    }
+}
+
+fn expand_segment_braces(segment: Vec<(String, bool)>) -> Vec<(String, bool)> {
+    let segment = if segment.first().is_some_and(|(word, _)| word == "function") { segment.into_iter().skip_while(|(word, _)| word != "{").collect() } else { segment };
+    let mut words: Vec<(String, bool)> = Vec::new();
+    let plain = |word: &str| HELD.iter().fold(word.replace('\0', "{}"), |word, (real, held)| word.replace(*held, &real.to_string()));
+    for (word, quoted) in segment {
+        let target = words.last().is_some_and(|(last, _)| last == ">" || last == "<");
+        match word.contains('{').then(|| braces(&word.replace("{}", "\0"))).flatten().filter(|choices| !target && choices.len() > 1) {
+            Some(choices) => words.extend(choices.into_iter().rev().filter(|choice| !choice.is_empty()).map(|choice| (plain(&choice), false))),
+            None if word.contains(['\0', '\u{e000}', '\u{e001}', '\u{e002}']) => words.push((plain(&word), quoted)),
+            None => words.push((word, quoted)),
+        }
+    }
+    words
+}
+
+fn word_parts(choices: Vec<String>, whole: bool) -> Vec<String> {
+    if choices.len() == 1 && (whole || !choices[0].is_empty() && !choices[0].contains('=')) && !choices[0].contains("$()") && !choices[0].contains("``") {
+        return choices;
+    }
+    let parts: Vec<String> = if whole { choices } else { choices.iter().flat_map(|choice| choice.split('=').map(str::to_string).collect::<Vec<_>>()).filter(|part| !part.is_empty()).collect() };
+    parts
+        .into_iter()
+        .flat_map(|part| {
+            let empty = part.replace("$()", "").replace("``", "");
+            let extra = (empty != part).then_some(empty);
+            std::iter::once(part).chain(extra)
+        })
+        .collect()
+}
+
+type Scope = (Vec<PathBuf>, bool, Vec<(Vec<PathBuf>, bool)>);
+
+struct DirTracker {
+    bases: Vec<PathBuf>,
+    fallback: bool,
+    stack: Vec<(Vec<PathBuf>, bool)>,
+    seen: Vec<PathBuf>,
+    scopes: Vec<Scope>,
+    home: PathBuf,
+}
+
+impl DirTracker {
+    fn new(bases: Vec<PathBuf>, home: PathBuf) -> Self {
+        DirTracker { seen: bases.clone(), bases, fallback: true, stack: Vec::new(), scopes: Vec::new(), home }
+    }
+
+    fn enter_scope(&mut self, level: usize) {
+        if self.scopes.len() > level {
+            self.scopes.truncate(level + 1);
+            (self.bases, self.fallback, self.stack) = self.scopes.pop().expect("scopes is longer than level");
+        }
+        self.scopes.resize_with(level, || (self.bases.clone(), self.fallback, self.stack.clone()));
+    }
+
+    fn apply_move(&mut self, program: Option<&str>, mv: MoveState, detached: bool, tangled: bool) -> Option<String> {
+        let moves = matches!(program, Some("cd" | "pushd" | "popd"));
+        if moves && (mv.unknown || detached || tangled || program != Some("popd") && mv.moved.is_none()) {
+            for path in mv.moved.into_iter().flatten() {
+                if !self.seen.contains(&path) {
+                    self.seen.push(path);
+                }
+            }
+            if !self.seen.contains(&self.home) {
+                self.seen.push(self.home.clone());
+            }
+            self.bases = self.seen.clone();
+            self.fallback = true;
+            self.stack.clear();
+        } else if program == Some("popd") {
+            if let Some((old, back)) = self.stack.pop() {
+                self.bases = old;
+                self.fallback = back;
+            }
+        } else if let Some(moved) = mv.moved {
+            if program == Some("pushd") {
+                self.stack.push((self.bases.clone(), self.fallback));
+            }
+            for path in &moved {
+                if !self.seen.contains(path) {
+                    self.seen.push(path.clone());
+                }
+            }
+            self.bases = moved;
+            self.fallback = false;
+        }
+        (self.seen.len() > MOST || self.stack.len() > MOST).then(|| "따라갈 수 없을 만큼 많은 폴더 이동".to_string())
+    }
+}
+
+struct WordTargets<'a> {
+    parts: &'a [String],
+    target: &'a [PathBuf],
+    fallback: bool,
+    attached: Option<String>,
+    writer: bool,
+    writes: bool,
+    read: bool,
+    fetched: bool,
+    is_url: bool,
+    interpreter: bool,
+    squeezer: bool,
+    assignment: bool,
+}
+
+struct FindState {
+    finding: bool,
+    rootless: Option<bool>,
+    inner: Option<Vec<String>>,
+}
+
+impl FindState {
+    fn new(segment: &[(String, bool)]) -> Self {
+        FindState { finding: segment.iter().any(|(word, _)| FIND_WRITES.contains(&word.as_str())), rootless: None, inner: None }
+    }
+
+    fn precheck(&self, segment: &[(String, bool)]) -> Option<String> {
+        let climbing = segment.iter().any(|(word, _)| word == "-execdir" || word == "-okdir") && segment.iter().any(|(word, _)| word.contains("..")) || segment.iter().any(|(word, _)| word.contains("{}") && word.contains(".."));
+        (self.finding && (climbing || segment.iter().any(|(word, _)| word.starts_with("-files0-from")))).then(|| "시작하거나 실행할 폴더를 알 수 없는 find".to_string())
+    }
+
+    fn step_inner(&mut self, guard: &Guard, word: &str, quoted: bool, bases: &[PathBuf], depth: usize) -> Option<Option<String>> {
+        let words = self.inner.as_mut()?;
+        if word == ";" || word == "+" && words.last().is_some_and(|last| last == "\\{\\}" || last == "'{}'") {
+            if let Some(found) = guard.command(&words.join(" "), bases, depth + 1) {
+                return Some(Some(found));
+            }
+            self.inner = None;
+        } else if quoted || word.contains('\n') {
+            words.push(format!("'{}'", word.replace('\'', "'\\''")));
+        } else {
+            words.push(word.chars().flat_map(|letter| ['\\', letter]).collect());
+        }
+        Some(None)
+    }
+
+    fn step_arg(&mut self, word: &str, finder: bool, arg: bool) {
+        if finder && arg && self.rootless.is_none() && !FIND_LINKS.contains(&word) {
+            self.rootless = Some(word.starts_with(['-', '(', '!']));
+        }
+        if finder && self.inner.is_none() && FIND_RUNS.contains(&word) {
+            self.inner = Some(Vec::new());
+        }
+    }
+
+    fn finish(self, guard: &Guard, tracker: &DirTracker, depth: usize) -> Option<String> {
+        if let Some(found) = self.inner.and_then(|words| guard.command(&words.join(" "), &tracker.bases, depth + 1)) {
+            return Some(found);
+        }
+        if self.rootless == Some(true) { guard.shell_write(".", &tracker.bases, tracker.fallback) } else { None }
+    }
+}
+
+struct GitState {
+    here: Vec<PathBuf>,
+    git_cmd: bool,
+    git_sub: bool,
+    git_write: bool,
+    worktree: bool,
+    index_all: bool,
+}
+
+impl GitState {
+    fn new(segment: &[(String, bool)], bases: &[PathBuf]) -> Self {
+        let index_all = segment.iter().any(|(word, _)| word == "checkout-index") && segment.iter().any(|(word, _)| long(word, "--all") || long(word, "--stdin") || short(word, "a").is_some());
+        GitState { here: bases.to_vec(), git_cmd: false, git_sub: false, git_write: false, worktree: false, index_all }
+    }
+
+    fn step(&mut self, guard: &Guard, name: &str, word: &str, previous: &str, first: bool) -> bool {
+        if name != "git" {
+            return false;
+        }
+        if !self.git_cmd {
+            if previous == "-C" || previous == "--work-tree" {
+                self.here = self.here.iter().map(|base| normalize(&base.join(guard.expand(word)))).collect();
+            } else if let Some(tree) = word.strip_prefix("--work-tree=") {
+                self.here = self.here.iter().map(|base| normalize(&base.join(guard.expand(tree)))).collect();
+            }
+        }
+        if !first && !word.starts_with('-') && !["-C", "-c", "--work-tree"].contains(&previous) {
+            self.git_cmd = true;
+        }
+        if GIT_WRITERS.contains(&word) {
+            self.git_write = true;
+            self.git_sub = true;
+        }
+        if ["--staged", "-S", "--cached"].contains(&word) && !self.worktree {
+            self.git_write = false;
+        }
+        if self.git_sub && ["--worktree", "-W"].contains(&word) {
+            self.git_write = true;
+            self.worktree = true;
+        }
+        ["-b", "-B"].contains(&previous)
+    }
+
+    fn finish(&self, program: Option<&str>) -> Option<String> {
+        (program == Some("git") && self.index_all).then(String::new)
+    }
+}
+
+struct FetchState {
+    saves: bool,
+    named: bool,
+    remote: bool,
+    curl_config: bool,
+    wget_config: bool,
+}
+
+impl FetchState {
+    fn new(segment: &[(String, bool)]) -> Self {
+        FetchState {
+            saves: segment.iter().any(|(word, _)| SAVES.iter().any(|head| long(word, head)) && word.split('=').next() != Some("--cookie") || word.starts_with('-') && !word.starts_with("--") && word.contains(SAVE_LETTERS)),
+            named: segment.iter().any(|(word, _)| long(word, "--output-document") || short(word, WGET_TAKERS) == Some('O')),
+            remote: segment.iter().any(|(word, _)| long(word, "--remote-name") || word.strip_prefix('-').is_some_and(|rest| !rest.starts_with('-') && rest.chars().take_while(|letter| !CURL_TAKERS.contains(*letter)).any(|letter| letter == 'O'))),
+            curl_config: segment.iter().any(|(word, _)| long(word, "--config") || short(word, CURL_TAKERS) == Some('K')),
+            wget_config: segment.iter().any(|(word, _)| long(word, "--execute") || long(word, "--config") || short(word, WGET_TAKERS) == Some('e')),
+        }
+    }
+
+    fn attached_save(name: &str, word: &str) -> Option<String> {
+        let takers = if name == "curl" { CURL_TAKERS } else { WGET_TAKERS };
+        short(word, takers).filter(|letter| FETCHERS.contains(&name) && SAVE_LETTERS.contains(letter)).and_then(|letter| word.split_once(letter)).map(|(_, value)| value.to_string())
+    }
+
+    fn fetched(&self, name: &str, word: &str, previous: &str) -> bool {
+        let valued = name == "wget" && short(previous, WGET_TAKERS).is_some_and(|letter| previous.find(letter) == Some(previous.len() - 1));
+        !word.starts_with('-') && !valued && (name == "wget" && !self.named || name == "curl" && self.remote)
+    }
+
+    fn finish(&self, program: Option<&str>) -> Option<String> {
+        match program {
+            Some("curl") if self.curl_config => Some("curl -K 설정 파일이 정하는 저장 위치".to_string()),
+            Some("wget") if self.wget_config => Some("wget -e 설정이 정하는 저장 위치".to_string()),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Default)]
+struct LnState {
+    args: Vec<String>,
+    place: Option<String>,
+}
+
+impl LnState {
+    fn step(&mut self, name: &str, word: &str, previous: &str, arg: bool) {
+        if name == "ln" && arg && !word.starts_with('-') {
+            if previous == "-t" {
+                self.place = Some(word.to_string());
+            }
+            self.args.push(word.to_string());
+        }
+        if let Some(place) = word.strip_prefix("--target-directory=").filter(|_| name == "ln") {
+            self.place = Some(place.to_string());
+        }
+    }
+
+    fn finish(&self, guard: &Guard, tracker: &DirTracker) -> Option<String> {
+        for target in &self.args {
+            for place in self.place.iter().chain(self.args.last()) {
+                let place = Path::new(place);
+                for dir in [Some(place), place.parent()].into_iter().flatten() {
+                    if let Some(found) = guard.shell_write(&dir.join(target).to_string_lossy(), &tracker.bases, tracker.fallback) {
+                        return Some(found);
+                    }
+                }
+            }
+        }
+        None
+    }
+}
+
+#[derive(Default)]
+struct EvalState {
+    args: Vec<String>,
+}
+
+impl EvalState {
+    fn step(&mut self, name: &str, word: &str, first: bool) {
+        if name == "eval" && !first && !(self.args.is_empty() && word == "--") {
+            self.args.push(word.to_string());
+        }
+    }
+
+    fn finish(&self, guard: &Guard, program: Option<&str>, bases: &[PathBuf], depth: usize) -> Option<String> {
+        if self.args.len() > 1
+            && let Some(found) = guard.command(&self.args.join(" "), bases, depth + 1)
+        {
+            return Some(found);
+        }
+        (program == Some("eval") && self.args.iter().flat_map(|arg| arg.split_whitespace()).any(|word| ["cd", "pushd", "popd"].contains(&word))).then(|| "eval 안의 폴더 이동".to_string())
+    }
+}
+
+#[derive(Default)]
+struct MoveState {
+    moved: Option<Vec<PathBuf>>,
+    unknown: bool,
+}
+
+impl MoveState {
+    fn step(&mut self, guard: &Guard, name: &str, word: &str, bases: &[PathBuf], arg: bool) {
+        if (name == "cd" || name == "pushd") && arg && self.moved.is_none() && !word.starts_with('-') {
+            self.unknown |= word.contains(['$', '`', '(']) || guard.expand(word).to_string_lossy().starts_with('~');
+            self.moved = Some(bases.iter().map(|base| normalize(&base.join(guard.expand(word)))).collect());
+        }
+        if arg && (name == "popd" || name == "pushd" && word.starts_with(['-', '+'])) {
+            self.unknown = true;
+        }
     }
 }
 
@@ -541,287 +854,159 @@ impl Guard {
         {
             return Some(found);
         }
-        let mut bases = if bases.is_empty() { self.roots.clone() } else { bases.to_vec() };
-        let mut fallback = true;
-        let mut stack = Vec::new();
-        let mut seen = bases.clone();
-        let mut scopes = Vec::new();
+        let mut tracker = DirTracker::new(if bases.is_empty() { self.roots.clone() } else { bases.to_vec() }, self.home.clone());
         let pieces = match without_heredocs(text).and_then(|text| segments(&text)) {
             Ok(pieces) => pieces,
             Err(reason) => return Some(reason.to_string()),
         };
         let tangled = pieces.iter().any(|(segment, ..)| segment.first().is_some_and(|(word, _)| COMPOUNDS.contains(&word.as_str())));
         for (segment, detached, level) in pieces {
-            if scopes.len() > level {
-                scopes.truncate(level + 1);
-                (bases, fallback, stack) = scopes.pop().expect("scopes is longer than level");
+            tracker.enter_scope(level);
+            let segment = expand_segment_braces(segment);
+            if let Some(found) = self.check_segment(&segment, &mut tracker, detached, tangled, depth) {
+                return Some(found);
             }
-            scopes.resize_with(level, || (bases.clone(), fallback, stack.clone()));
-            let segment = if segment.first().is_some_and(|(word, _)| word == "function") { segment.into_iter().skip_while(|(word, _)| word != "{").collect() } else { segment };
-            let mut words: Vec<(String, bool)> = Vec::new();
-            let plain = |word: &str| HELD.iter().fold(word.replace('\0', "{}"), |word, (real, held)| word.replace(*held, &real.to_string()));
-            for (word, quoted) in segment {
-                let target = words.last().is_some_and(|(last, _)| last == ">" || last == "<");
-                match braces(&word.replace("{}", "\0")).filter(|choices| !target && choices.len() > 1) {
-                    Some(choices) => words.extend(choices.into_iter().rev().filter(|choice| !choice.is_empty()).map(|choice| (plain(&choice), false))),
-                    None => words.push((plain(&word), quoted)),
-                }
+        }
+        None
+    }
+
+    fn check_segment(&self, segment: &[(String, bool)], tracker: &mut DirTracker, detached: bool, tangled: bool, depth: usize) -> Option<String> {
+        let mut find = FindState::new(segment);
+        if let Some(found) = find.precheck(segment) {
+            return Some(found);
+        }
+        let mut program: Option<String> = None;
+        let (mut redirect, mut feed, mut open, mut writer) = (false, false, false, false);
+        let mut previous = String::new();
+        let mut git = GitState::new(segment, &tracker.bases);
+        let fetch = FetchState::new(segment);
+        let (mut ln, mut eval, mut mv) = (LnState::default(), EvalState::default(), MoveState::default());
+        let sorting = segment.iter().any(|(word, _)| word.starts_with(['-', '$', '`', '{']));
+        for (at, (word, quoted)) in segment.iter().enumerate() {
+            let word = word.clone();
+            let quoted = *quoted;
+            if word == ">" {
+                redirect = true;
+                continue;
             }
-            let segment = words;
-            let mut program: Option<String> = None;
-            let mut git_write = false;
-            let mut git_sub = false;
-            let mut git_cmd = false;
-            let mut worktree = false;
-            let mut redirect = false;
-            let mut feed = false;
-            let mut open = false;
-            let mut writer = false;
-            let mut ln_args: Vec<String> = Vec::new();
-            let mut ln_place: Option<String> = None;
-            let mut moved = None;
-            let mut unknown = false;
-            let mut here = bases.clone();
-            let mut previous = String::new();
-            let mut eval_args: Vec<String> = Vec::new();
-            let mut rootless = None;
-            let mut inner: Option<Vec<String>> = None;
-            let finding = segment.iter().any(|(word, _)| FIND_WRITES.contains(&word.as_str()));
-            let climbing = segment.iter().any(|(word, _)| word == "-execdir" || word == "-okdir") && segment.iter().any(|(word, _)| word.contains("..")) || segment.iter().any(|(word, _)| word.contains("{}") && word.contains(".."));
-            if finding && (climbing || segment.iter().any(|(word, _)| word.starts_with("-files0-from"))) {
-                return Some("시작하거나 실행할 폴더를 알 수 없는 find".to_string());
+            if word == "<" {
+                feed = true;
+                continue;
             }
-            let saves = segment.iter().any(|(word, _)| SAVES.iter().any(|head| long(word, head)) && word.split('=').next() != Some("--cookie") || word.starts_with('-') && !word.starts_with("--") && word.contains(SAVE_LETTERS));
-            let sorting = segment.iter().any(|(word, _)| word.starts_with(['-', '$', '`', '{']));
-            let named = segment.iter().any(|(word, _)| long(word, "--output-document") || short(word, WGET_TAKERS) == Some('O'));
-            let remote = segment.iter().any(|(word, _)| long(word, "--remote-name") || word.strip_prefix('-').is_some_and(|rest| !rest.starts_with('-') && rest.chars().take_while(|letter| !CURL_TAKERS.contains(*letter)).any(|letter| letter == 'O')));
-            let curl_config = segment.iter().any(|(word, _)| long(word, "--config") || short(word, CURL_TAKERS) == Some('K'));
-            let wget_config = segment.iter().any(|(word, _)| long(word, "--execute") || long(word, "--config") || short(word, WGET_TAKERS) == Some('e'));
-            let index_all = segment.iter().any(|(word, _)| word == "checkout-index") && segment.iter().any(|(word, _)| long(word, "--all") || long(word, "--stdin") || short(word, "a").is_some());
-            for (at, (word, quoted)) in segment.iter().enumerate() {
-                let word = word.clone();
-                let quoted = *quoted;
-                if word == ">" {
-                    redirect = true;
-                    continue;
-                }
-                if word == "<" {
-                    feed = true;
-                    continue;
-                }
-                let fd = !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_digit()) && segment.get(at + 1).is_some_and(|(next, _)| next == ">" || next == "<");
-                if !redirect && !fd && !feed && let Some(words) = inner.as_mut() {
-                    if word == ";" || word == "+" && words.last().is_some_and(|last| last == "\\{\\}" || last == "'{}'") {
-                        if let Some(found) = self.command(&words.join(" "), &bases, depth + 1) {
-                            return Some(found);
-                        }
-                        inner = None;
-                    } else if quoted || word.contains('\n') {
-                        words.push(format!("'{}'", word.replace('\'', "'\\''")));
-                    } else {
-                        words.push(word.chars().flat_map(|letter| ['\\', letter]).collect());
-                    }
-                    previous = word;
-                    continue;
-                }
-                let Some(choices) = braces(&word).or_else(|| quoted.then(|| vec![word.clone()])) else {
-                    return Some("너무 많이 펼쳐지는 중괄호".to_string());
-                };
-                let is_url = word.starts_with("http://") || word.starts_with("https://");
-                let parts: Vec<String> = if is_url || program.as_deref().is_some_and(|name| FETCHERS.contains(&name)) && !word.starts_with('-') {
-                    choices
-                } else {
-                    choices.iter().flat_map(|choice| choice.split('=').map(str::to_string).collect::<Vec<_>>()).filter(|part| !part.is_empty()).collect()
-                };
-                let parts: Vec<String> = parts
-                    .into_iter()
-                    .flat_map(|part| {
-                        let empty = part.replace("$()", "").replace("``", "");
-                        let extra = (empty != part).then_some(empty);
-                        std::iter::once(part).chain(extra)
-                    })
-                    .collect();
-                let assignment = program.is_none() && word.split_once('=').is_some_and(|(name, _)| !name.is_empty() && name.chars().all(|letter| letter.is_ascii_alphanumeric() || letter == '_'));
-                let prefixed = (open || program.as_deref().is_some_and(|name| PREFIXES.contains(&name))) && !word.starts_with('-') && !word.contains('=');
-                let first = ((program.is_none() && !assignment) || prefixed) && !redirect && !fd && !feed;
-                let name = program.as_deref().unwrap_or_default();
-                let finder = FINDERS.contains(&name) && finding;
-                writer |= WRITERS.contains(&name) || SQUEEZERS.contains(&name) || name == "sort" && sorting || finder;
-                if finder && !first && !redirect && !fd && !feed && rootless.is_none() && !FIND_LINKS.contains(&word.as_str()) {
-                    rootless = Some(word.starts_with(['-', '(', '!']));
-                }
-                if name == "ln" && !first && !redirect && !fd && !feed && !word.starts_with('-') {
-                    if previous == "-t" {
-                        ln_place = Some(word.clone());
-                    }
-                    ln_args.push(word.clone());
-                }
-                if let Some(place) = word.strip_prefix("--target-directory=").filter(|_| name == "ln") {
-                    ln_place = Some(place.to_string());
-                }
-                if (name == "cd" || name == "pushd") && !first && !redirect && !fd && !feed && moved.is_none() && !word.starts_with('-') {
-                    unknown |= word.contains(['$', '`', '(']) || self.expand(&word).to_string_lossy().starts_with('~');
-                    moved = Some(bases.iter().map(|base| normalize(&base.join(self.expand(&word)))).collect::<Vec<_>>());
-                }
-                if !first && !redirect && !fd && !feed && (name == "popd" || name == "pushd" && word.starts_with(['-', '+'])) {
-                    unknown = true;
-                }
-                if name == "git" && !git_cmd {
-                    if previous == "-C" || previous == "--work-tree" {
-                        here = here.iter().map(|base| normalize(&base.join(self.expand(&word)))).collect();
-                    } else if let Some(tree) = word.strip_prefix("--work-tree=") {
-                        here = here.iter().map(|base| normalize(&base.join(self.expand(tree)))).collect();
-                    }
-                }
-                if name == "git" && !first && !word.starts_with('-') && !["-C", "-c", "--work-tree"].contains(&previous.as_str()) {
-                    git_cmd = true;
-                }
-                if name == "eval" && !first && !(eval_args.is_empty() && word == "--") {
-                    eval_args.push(word.clone());
-                }
-                let branch = name == "git" && ["-b", "-B"].contains(&previous.as_str());
-                if name == "git" && GIT_WRITERS.contains(&word.as_str()) {
-                    git_write = true;
-                    git_sub = true;
-                }
-                if name == "git" && ["--staged", "-S", "--cached"].contains(&word.as_str()) && !worktree {
-                    git_write = false;
-                }
-                if name == "git" && git_sub && ["--worktree", "-W"].contains(&word.as_str()) {
-                    git_write = true;
-                    worktree = true;
-                }
-                if SHELLS.contains(&name) && !first && !word.starts_with('-')
-                    && let Some(found) = self.command(&word, &bases, depth + 1)
-                {
-                    return Some(found);
-                }
-                let writes = redirect || ((!first || open) && !assignment && !branch && !(finder && FIND_NAMES.contains(&previous.as_str())) && (writer || git_write || FETCHERS.contains(&name) && saves));
-                let valued = name == "wget" && short(&previous, WGET_TAKERS).is_some_and(|letter| previous.find(letter) == Some(previous.len() - 1));
-                let fetched = !word.starts_with('-') && !valued && (name == "wget" && !named || name == "curl" && remote);
-                let takers = if name == "curl" { CURL_TAKERS } else { WGET_TAKERS };
-                let attached = short(&word, takers).filter(|letter| FETCHERS.contains(&name) && SAVE_LETTERS.contains(letter)).and_then(|letter| word.split_once(letter)).map(|(_, value)| value.to_string());
-                let interpreter = INTERPRETERS.contains(&name);
-                let squeezer = SQUEEZERS.contains(&name);
-                let read = !quoted || interpreter;
-                if first {
-                    open = (open || PREFIXES.contains(&name)) && (previous.starts_with('-') || word.starts_with(|letter: char| letter.is_ascii_digit()));
-                    program = parts.first().map(|part| part.rsplit('/').next().unwrap_or(part).to_string());
-                    writer |= program.as_deref().is_some_and(|name| name.contains(['$', '`', '(']));
-                }
-                let target = if redirect { &bases } else { &here };
-                redirect = false;
-                feed = false;
-                if writer
-                    && word.starts_with('-')
-                    && !word.starts_with("--")
-                    && let Some(found) = (2..word.len().min(10)).filter(|at| word.is_char_boundary(*at)).find_map(|at| self.shell_write(&word[at..], target, fallback))
-                {
-                    return Some(found);
-                }
-                if let Some(value) = &attached
-                    && let Some(found) = self.shell_write(value, target, fallback)
-                {
-                    return Some(found);
-                }
-                if fetched {
-                    for part in &parts {
-                        if let Some(found) = suffixes(part).iter().find_map(|candidate| self.shell_write(candidate, target, fallback)) {
-                            return Some(found);
-                        }
-                    }
-                }
-                for part in parts.iter().skip(usize::from(assignment)) {
-                    let found = if writes {
-                        if is_url {
-                            self.shell_write_url(part, target, fallback)
-                        } else {
-                            self.shell_write(part, target, fallback).or_else(|| SQUEEZED.iter().find_map(|end| part.strip_suffix(end)).filter(|_| squeezer).and_then(|bare| self.shell_write(bare, target, fallback)))
-                        }
-                    } else if read {
-                        if is_url {
-                            self.shell_read_url(part, target, fallback, interpreter)
-                        } else {
-                            self.shell_read(part, target, fallback, interpreter)
-                        }
-                    } else {
-                        None
-                    };
-                    if found.is_some() {
-                        return found;
-                    }
-                }
-                if finder && inner.is_none() && FIND_RUNS.contains(&word.as_str()) {
-                    inner = Some(Vec::new());
+            let fd = !word.is_empty() && word.bytes().all(|byte| byte.is_ascii_digit()) && segment.get(at + 1).is_some_and(|(next, _)| next == ">" || next == "<");
+            if !redirect
+                && !fd
+                && !feed
+                && let Some(found) = find.step_inner(self, &word, quoted, &tracker.bases, depth)
+            {
+                if found.is_some() {
+                    return found;
                 }
                 previous = word;
+                continue;
             }
-            if let Some(found) = inner.and_then(|words| self.command(&words.join(" "), &bases, depth + 1)) {
-                return Some(found);
-            }
-            if rootless == Some(true)
-                && let Some(found) = self.shell_write(".", &bases, fallback)
+            let Some(choices) = (if word.contains('{') { braces(&word) } else { Some(vec![word.clone()]) }).or_else(|| quoted.then(|| vec![word.clone()])) else {
+                return Some("너무 많이 펼쳐지는 중괄호".to_string());
+            };
+            let is_url = word.starts_with("http://") || word.starts_with("https://");
+            let parts = word_parts(choices, is_url || program.as_deref().is_some_and(|name| FETCHERS.contains(&name)) && !word.starts_with('-'));
+            let assignment = program.is_none() && word.split_once('=').is_some_and(|(name, _)| !name.is_empty() && name.chars().all(|letter| letter.is_ascii_alphanumeric() || letter == '_'));
+            let prefixed = (open || program.as_deref().is_some_and(|name| PREFIXES.contains(&name))) && !word.starts_with('-') && !word.contains('=');
+            let first = ((program.is_none() && !assignment) || prefixed) && !redirect && !fd && !feed;
+            let arg = !first && !redirect && !fd && !feed;
+            let name = program.as_deref().unwrap_or_default();
+            let finder = FINDERS.contains(&name) && find.finding;
+            writer |= WRITERS.contains(&name) || SQUEEZERS.contains(&name) || name == "sort" && sorting || finder;
+            find.step_arg(&word, finder, arg);
+            ln.step(name, &word, &previous, arg);
+            mv.step(self, name, &word, &tracker.bases, arg);
+            let branch = git.step(self, name, &word, &previous, first);
+            eval.step(name, &word, first);
+            if SHELLS.contains(&name)
+                && !first
+                && !word.starts_with('-')
+                && !(name == "eval" && !word.bytes().any(|b| b.is_ascii_whitespace() || b";|&()<>\"'`$\\/*?{}=~#".contains(&b)))
+                && let Some(found) = self.command(&word, &tracker.bases, depth + 1)
             {
                 return Some(found);
             }
-            if eval_args.len() > 1
-                && let Some(found) = self.command(&eval_args.join(" "), &bases, depth + 1)
-            {
+            let writes = redirect || ((!first || open) && !assignment && !branch && !(finder && FIND_NAMES.contains(&previous.as_str())) && (writer || git.git_write || FETCHERS.contains(&name) && fetch.saves));
+            let fetched = fetch.fetched(name, &word, &previous);
+            let attached = FetchState::attached_save(name, &word);
+            let interpreter = INTERPRETERS.contains(&name);
+            let squeezer = SQUEEZERS.contains(&name);
+            let read = !quoted || interpreter;
+            if first {
+                open = (open || PREFIXES.contains(&name)) && (previous.starts_with('-') || word.starts_with(|letter: char| letter.is_ascii_digit()));
+                program = parts.first().map(|part| part.rsplit('/').next().unwrap_or(part).to_string());
+                writer |= program.as_deref().is_some_and(|name| name.contains(['$', '`', '(']));
+            }
+            let target = if redirect { &tracker.bases } else { &git.here };
+            redirect = false;
+            feed = false;
+            let facts = WordTargets { parts: &parts, target, fallback: tracker.fallback, attached, writer, writes, read, fetched, is_url, interpreter, squeezer, assignment };
+            if let Some(found) = self.check_word_targets(&word, &facts) {
                 return Some(found);
             }
-            if program.as_deref() == Some("ln") {
-                for target in &ln_args {
-                    for place in ln_place.iter().chain(ln_args.last()) {
-                        let place = Path::new(place);
-                        for dir in [Some(place), place.parent()].into_iter().flatten() {
-                            if let Some(found) = self.shell_write(&dir.join(target).to_string_lossy(), &bases, fallback) {
-                                return Some(found);
-                            }
-                        }
-                    }
+            if self.work.get() > MOST_PATH_BYTES {
+                return Some("확인할 경로가 너무 많은 명령".to_string());
+            }
+            previous = word;
+        }
+        let program = program.as_deref();
+        if let Some(found) = find.finish(self, tracker, depth).or_else(|| eval.finish(self, program, &tracker.bases, depth)) {
+            return Some(found);
+        }
+        if program == Some("ln")
+            && let Some(found) = ln.finish(self, tracker)
+        {
+            return Some(found);
+        }
+        if let Some(found) = git.finish(program).or_else(|| fetch.finish(program)) {
+            return Some(found);
+        }
+        tracker.apply_move(program, mv, detached, tangled)
+    }
+
+    fn check_word_targets(&self, word: &str, facts: &WordTargets) -> Option<String> {
+        let (target, fallback) = (facts.target, facts.fallback);
+        if facts.writer
+            && word.starts_with('-')
+            && !word.starts_with("--")
+            && let Some(found) = (2..word.len().min(10)).filter(|at| word.is_char_boundary(*at)).find_map(|at| self.shell_write(&word[at..], target, fallback))
+        {
+            return Some(found);
+        }
+        if let Some(value) = &facts.attached
+            && let Some(found) = self.shell_write(value, target, fallback)
+        {
+            return Some(found);
+        }
+        if facts.fetched {
+            for part in facts.parts {
+                if let Some(found) = suffixes(part).iter().find_map(|candidate| self.shell_write(candidate, target, fallback)) {
+                    return Some(found);
                 }
             }
-            match program.as_deref() {
-                Some("git") if index_all => return Some(String::new()),
-                Some("curl") if curl_config => return Some("curl -K 설정 파일이 정하는 저장 위치".to_string()),
-                Some("wget") if wget_config => return Some("wget -e 설정이 정하는 저장 위치".to_string()),
-                _ => {}
-            }
-            if program.as_deref() == Some("eval") && eval_args.iter().flat_map(|arg| arg.split_whitespace()).any(|word| ["cd", "pushd", "popd"].contains(&word)) {
-                return Some("eval 안의 폴더 이동".to_string());
-            }
-            let moves = matches!(program.as_deref(), Some("cd" | "pushd" | "popd"));
-            if moves && (unknown || detached || tangled || program.as_deref() != Some("popd") && moved.is_none()) {
-                for path in moved.into_iter().flatten() {
-                    if !seen.contains(&path) {
-                        seen.push(path);
-                    }
+        }
+        for part in facts.parts.iter().skip(usize::from(facts.assignment)) {
+            let found = if facts.writes {
+                if facts.is_url {
+                    self.shell_write_url(part, target, fallback)
+                } else {
+                    self.shell_write(part, target, fallback).or_else(|| SQUEEZED.iter().find_map(|end| part.strip_suffix(end)).filter(|_| facts.squeezer).and_then(|bare| self.shell_write(bare, target, fallback)))
                 }
-                if !seen.contains(&self.home) {
-                    seen.push(self.home.clone());
+            } else if facts.read {
+                if facts.is_url {
+                    self.shell_read_url(part, target, fallback, facts.interpreter)
+                } else {
+                    self.shell_read(part, target, fallback, facts.interpreter)
                 }
-                bases = seen.clone();
-                fallback = true;
-                stack.clear();
-            } else if program.as_deref() == Some("popd") {
-                if let Some((old, back)) = stack.pop() {
-                    bases = old;
-                    fallback = back;
-                }
-            } else if let Some(moved) = moved {
-                if program.as_deref() == Some("pushd") {
-                    stack.push((bases.clone(), fallback));
-                }
-                for path in &moved {
-                    if !seen.contains(path) {
-                        seen.push(path.clone());
-                    }
-                }
-                bases = moved;
-                fallback = false;
-            }
-            if seen.len() > MOST || stack.len() > MOST {
-                return Some("따라갈 수 없을 만큼 많은 폴더 이동".to_string());
+            } else {
+                None
+            };
+            if found.is_some() {
+                return found;
             }
         }
         None
@@ -868,7 +1053,7 @@ impl Guard {
                 let args = &data["toolCall"]["args"];
                 (data["toolCall"]["name"].as_str().unwrap_or_default(), args, base(&args["Cwd"]).into_iter().chain(base(&data["cwd"])).chain(data["workspacePaths"].as_array().into_iter().flatten().filter_map(base)).collect())
             }
-            _ => return None,
+            _ => return Some("지원하지 않는 하네스".to_string()),
         };
         let named = |key: &str| Some(Self::text(&input[key])).filter(|text| !text.is_empty());
         let found = match (harness, name) {
@@ -887,7 +1072,7 @@ impl Guard {
 }
 
 pub fn reply(harness: &str, path: &str) -> String {
-    let reason = if ["너무 많이 펼쳐지는 중괄호", "curl -K 설정 파일이 정하는 저장 위치", "wget -e 설정이 정하는 저장 위치", "eval 안의 폴더 이동", "너무 깊게 겹친 명령", "판단할 수 없는 # 주석", "따라갈 수 없을 만큼 많은 폴더 이동", "명령 중간의 괄호", "읽지 못한 도구 호출", "확인할 경로가 너무 많은 명령", "판단할 수 없는 명령 치환", "시작하거나 실행할 폴더를 알 수 없는 find"].contains(&path) {
+    let reason = if ["너무 많이 펼쳐지는 중괄호", "curl -K 설정 파일이 정하는 저장 위치", "wget -e 설정이 정하는 저장 위치", "eval 안의 폴더 이동", "너무 깊게 겹친 명령", "판단할 수 없는 # 주석", "따라갈 수 없을 만큼 많은 폴더 이동", "명령 중간의 괄호", "읽지 못한 도구 호출", "확인할 경로가 너무 많은 명령", "판단할 수 없는 명령 치환", "시작하거나 실행할 폴더를 알 수 없는 find", "점검할 폴더(--root)가 없는 도구 호출", "지원하지 않는 하네스"].contains(&path) {
         format!("blockkit 지킴이가 이 명령을 막았습니다({path}). 점검은 ./check 로만 돌리고, 틀을 바꿔야 하면 주인에게 알리십시오.")
     } else {
         let path = if path.is_empty() { "프로젝트 맨 위 폴더" } else { path };
@@ -911,6 +1096,19 @@ mod tests {
 
     fn codex_bash(command: &str) -> Value {
         json!({"tool_name": "Bash", "cwd": "/p/my project", "tool_input": {"command": command}})
+    }
+
+    #[test]
+    fn 모르는_하네스의_호출은_막는다() {
+        for harness in ["unknown", "claude", ""] {
+            assert_eq!(guard().judge(harness, &json!({})).as_deref(), Some("지원하지 않는 하네스"), "{harness}");
+            assert_eq!(guard().judge(harness, &codex_bash("ls")).as_deref(), Some("지원하지 않는 하네스"), "{harness}");
+        }
+        for path in ["지원하지 않는 하네스", "점검할 폴더(--root)가 없는 도구 호출"] {
+            let reply: Value = serde_json::from_str(&reply("codex", path)).unwrap();
+            let reason = reply["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap();
+            assert!(reason.starts_with(&format!("blockkit 지킴이가 이 명령을 막았습니다({path}).")), "{reason}");
+        }
     }
 
     #[test]

@@ -1401,6 +1401,39 @@ fn 실행기는_지킴이의_답을_그대로_전하고_답이_없으면_아무�
 }
 
 #[test]
+fn 실행기는_자체_시험을_부탁받으면_점검_뒤에_도구의_시험을_돌리고_실패를_1로_알린다() {
+    let answer = "[ \"$1\" = test ] && [ -e \"$HOME/fail-test\" ] && exit 101\n[ \"$1\" = test ] && exit 0\nprintf '결과: 점검하지 못한 항목이 있습니다.\\n'\nexit 2";
+    let launcher = Launcher::new(answer);
+    for tool in ["check", "studio"] {
+        fs::create_dir_all(launcher.root().join("tools").join(tool)).unwrap();
+        fs::write(launcher.root().join("tools").join(tool).join("Cargo.toml"), "").unwrap();
+    }
+    assert_eq!(launcher.run(&["--self-test"], ""), (2, "결과: 점검하지 못한 항목이 있습니다.\n".to_string()));
+    let root = launcher.recorded("cwd").trim().to_string();
+    let run = format!("run --locked --quiet --manifest-path tools/check/Cargo.toml -- --root {root} --self-test\n");
+    let tests = "test --locked --manifest-path tools/check/Cargo.toml\ntest --locked --manifest-path tools/studio/Cargo.toml\n";
+    assert_eq!(launcher.recorded("calls"), format!("{run}{tests}"));
+
+    fs::remove_file(launcher.dir.join("calls")).unwrap();
+    fs::write(launcher.dir.join("fail-test"), "").unwrap();
+    let (code, output) = launcher.run(&["--self-test"], "");
+    assert_eq!(code, 1, "{output}");
+    assert!(output.contains("❌ 자체 시험: tools/check 의 시험이 실패했습니다."), "{output}");
+    assert_eq!(launcher.recorded("calls"), format!("{run}test --locked --manifest-path tools/check/Cargo.toml\n"));
+
+    fs::remove_file(launcher.dir.join("calls")).unwrap();
+    let mut command = Command::new("/bin/sh");
+    command.arg(launcher.root().join("check")).arg("--self-test").current_dir(&launcher.dir).env_clear();
+    command.env("HOME", &launcher.dir).env("PATH", format!("{}:/usr/bin:/bin", launcher.dir.join("bin").display())).env("TMPDIR", &launcher.dir).env("BLOCKKIT_IN_SELF_TEST", "1");
+    assert_eq!(output_of(command, "").0, 2);
+    assert_eq!(launcher.recorded("calls"), run);
+
+    fs::remove_file(launcher.dir.join("calls")).unwrap();
+    assert_eq!(launcher.run(&[], "").0, 2);
+    assert_eq!(launcher.recorded("calls"), format!("run --locked --quiet --manifest-path tools/check/Cargo.toml -- --root {root}\n"));
+}
+
+#[test]
 fn 실행기는_빌드를_바꾸는_설정이_프로젝트에_있으면_빌드_도구를_부르지_않는다() {
     for (name, expected) in [(".cargo/config.toml", "프로젝트에 .cargo 가 있습니다."), ("rust-toolchain", "프로젝트에 rust-toolchain 파일이 있습니다.")] {
         let launcher = Launcher::new("printf '결과: 전부 통과\\n'");
@@ -1417,25 +1450,45 @@ fn 실행기는_빌드를_바꾸는_설정이_프로젝트에_있으면_빌드_�
         assert!(reply["hookSpecificOutput"]["permissionDecisionReason"].as_str().unwrap().contains(expected), "{output}");
         assert_eq!(serde_json::from_str::<Value>(&launcher.run(&["--guard", "antigravity"], "{}").1).unwrap()["decision"], "deny");
         assert_eq!(serde_json::from_str::<Value>(&launcher.run(&["--guard", "hermes"], "{}").1).unwrap()["decision"], "block");
+        assert_eq!(serde_json::from_str::<Value>(&launcher.run(&["--guard", "unknown"], "{}").1).unwrap()["decision"], "block");
         assert_eq!(launcher.recorded("args"), "");
     }
 }
 
 #[test]
-fn 지킴이는_읽지_못한_도구_호출을_막고_빈_입력과_모르는_하네스는_판정하지_않는다() {
+fn 지킴이는_읽지_못한_입력과_폴더가_없거나_모르는_하네스의_호출을_막고_안전한_호출만_통과시킨다() {
     let deep = format!("{{\"tool_name\": \"Bash\", \"tool_input\": {{\"command\": \"ls\", \"pad\": {}{}}}}}", "[".repeat(129), "]".repeat(129));
-    let guard = |harness: &str, input: &str| {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_check"));
-        command.args(["--guard", harness, "--root", "/nonexistent-blockkit-root"]);
-        output_of(command, input)
+    let guard_bytes = |args: &[&str], input: &[u8]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_check")).arg("--guard").args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
+        child.stdin.take().unwrap().write_all(input).unwrap();
+        let done = child.wait_with_output().unwrap();
+        (done.status.code().unwrap_or(-1), String::from_utf8_lossy(&done.stdout).into_owned())
     };
-    for harness in ["codex", "hermes", "antigravity"] {
-        let (code, output) = guard(harness, &deep);
-        assert_eq!(code, 0);
-        assert!(output.contains("읽지 못한 도구 호출"), "{harness} {output}");
+    let root = "/nonexistent-blockkit-root";
+    let blocked = |args: &[&str], input: &[u8], reason: &str| {
+        let (code, output) = guard_bytes(args, input);
+        assert_eq!(code, 0, "{args:?} {output}");
+        let reply: Value = serde_json::from_str(&output).unwrap_or_else(|_| panic!("{args:?} {output}"));
+        assert!(reply.to_string().contains(reason), "{args:?} {output}");
+    };
+    for harness in ["codex", "hermes", "antigravity", "claude", "unknown"] {
+        let inputs: [&[u8]; 5] = [deep.as_bytes(), b"{\"tool_name\": \"Bash\"", b"", b" \n", b"\xff\xfe{}"];
+        for input in inputs {
+            blocked(&[harness, "--root", root], input, "읽지 못한 도구 호출");
+        }
     }
-    for (harness, input) in [("codex", ""), ("codex", " \n"), ("claude", deep.as_str()), ("codex", "{\"tool_name\": \"Bash\", \"tool_input\": {\"command\": \"ls\"}}")] {
-        assert_eq!(guard(harness, input), (0, String::new()), "{harness} {input:.40}");
+    let safe = [
+        ("codex", json!({"tool_name": "Bash", "tool_input": {"command": "ls"}}).to_string()),
+        ("hermes", json!({"tool_name": "terminal", "tool_input": {"command": "ls"}}).to_string()),
+        ("antigravity", json!({"toolCall": {"name": "run_command", "args": {"CommandLine": "ls"}}}).to_string()),
+    ];
+    for (harness, input) in &safe {
+        assert_eq!(guard_bytes(&[*harness, "--root", root], input.as_bytes()), (0, String::new()), "{harness}");
+        blocked(&[*harness], input.as_bytes(), "점검할 폴더(--root)가 없는 도구 호출");
+        blocked(&[*harness, "--root", ""], input.as_bytes(), "점검할 폴더(--root)가 없는 도구 호출");
+    }
+    for harness in ["claude", "unknown", ""] {
+        blocked(&[harness, "--root", root], safe[0].1.as_bytes(), "지원하지 않는 하네스");
     }
 }
 

@@ -1520,6 +1520,14 @@ fn 실행마다_다른_토큰을_만들고_화면_파일에는_토큰을_넣지_
     let raw = server.exchange(&format!("GET / HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n", server.addr));
     assert!(raw.starts_with("HTTP/1.1 200"));
     assert!(!raw.contains(server.context.token()));
+    let script = server.exchange(&format!("GET /studio.js HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n", server.addr));
+    assert!(script.starts_with("HTTP/1.1 200"));
+    assert!(!script.contains(server.context.token()));
+    for response in [&raw, &script] {
+        let head = response.split_once("\r\n\r\n").expect("HTTP 헤더 구분").0;
+        let csp = head.lines().find(|h| h.starts_with("Content-Security-Policy:")).expect("CSP 헤더");
+        assert!(csp.contains("default-src 'self'; script-src 'self'; style-src"));
+    }
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1531,12 +1539,14 @@ fn 외부_출처의_get_요청은_403으로_막는다() {
         "Origin: https://evil.example\r\n",
         "Referer: https://evil.example/page\r\n",
     ] {
-        let req = format!(
-            "GET /api/state HTTP/1.1\r\nHost: {}\r\nX-Studio-Token: {}\r\n{header}\r\n",
-            server.addr,
-            server.context.token()
-        );
-        assert_eq!(parse_response(&server.exchange(&req)).0, 403);
+        for path in ["/api/state", "/studio.js"] {
+            let req = format!(
+                "GET {path} HTTP/1.1\r\nHost: {}\r\nX-Studio-Token: {}\r\n{header}\r\n",
+                server.addr,
+                server.context.token()
+            );
+            assert_eq!(parse_response(&server.exchange(&req)).0, 403);
+        }
     }
     fs::remove_dir_all(dir).unwrap();
 }
@@ -1550,6 +1560,15 @@ fn 엘리베이터는_독립_세로_레인에서_숨은_층을_고르지_않고_
     for html in [studio::ui::HTML, served.as_str()] {
         assert!(html.contains(".elevator-shaft{display:grid;grid-template-columns:54px minmax(0,1fr)"));
         assert!(html.contains(".shaft-controls{display:flex;flex-direction:column"));
+        assert!(html.contains("<script src=\"/studio.js\"></script>"));
+        assert!(!html.contains("<script>"));
+    }
+    let raw = server.exchange(&format!("GET /studio.js HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\r\n", server.addr));
+    let head = raw.split_once("\r\n\r\n").expect("HTTP 헤더 구분").0;
+    assert!(head.lines().any(|h| h.eq_ignore_ascii_case("Content-Type: application/javascript; charset=utf-8")));
+    let (status, served_js) = parse_response(&raw);
+    assert_eq!(status, 200);
+    for html in [studio::ui::JS, served_js.as_str()] {
         let track = html.find("<section class=\"elevator-shaft\"><div class=\"elevator-track\"").expect("샤프트 첫 칸은 트랙");
         let controls = html.find("<div class=\"shaft-controls\">").expect("흐름 컨트롤 칸");
         assert!(track < controls);

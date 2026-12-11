@@ -221,18 +221,21 @@ pub fn write_card_file(root: &Path, unit_rel: &str, content: &str) -> Result<(),
     atomic_write(&root.join(card_rel), content).map_err(|e| format!("카드 저장 실패: {e}"))
 }
 
+const RUST_RAW_KEYWORDS: &[&str] = &[
+    "as", "break", "const", "continue", "else", "enum", "extern", "false", "fn", "for", "if",
+    "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "static",
+    "struct", "trait", "true", "type", "unsafe", "use", "where", "while", "async", "await", "dyn",
+    "abstract", "become", "box", "do", "final", "gen", "macro", "override", "priv", "try",
+    "typeof", "unsized", "virtual", "yield",
+];
+
+fn is_rust_raw_keyword(name: &str) -> bool {
+    RUST_RAW_KEYWORDS.contains(&name)
+}
+
 fn is_rust_keyword(name: &str) -> bool {
-    matches!(
-        name,
-        "as" | "break" | "const" | "continue" | "crate" | "else" | "enum" | "extern"
-            | "false" | "fn" | "for" | "if" | "impl" | "in" | "let" | "loop"
-            | "match" | "mod" | "move" | "mut" | "pub" | "ref" | "return" | "self"
-            | "Self" | "static" | "struct" | "super" | "trait" | "true" | "type"
-            | "unsafe" | "use" | "where" | "while" | "async" | "await" | "dyn"
-            | "abstract" | "become" | "box" | "do" | "final" | "macro" | "override"
-            | "priv" | "typeof" | "unsized" | "virtual" | "yield" | "try"
-            | "std" | "core" | "alloc"
-    )
+    is_rust_raw_keyword(name)
+        || matches!(name, "crate" | "self" | "Self" | "super" | "std" | "core" | "alloc")
 }
 
 pub fn validate_frame_rel(rel: &str) -> Result<PathBuf, String> {
@@ -1012,14 +1015,10 @@ mod tests {
 "#;
 
 fn door_test_crate_name(name: &str) -> String {
-    match name {
-        "as" | "break" | "const" | "continue" | "else" | "enum" | "extern" | "false" | "fn"
-        | "for" | "if" | "impl" | "in" | "let" | "loop" | "match" | "mod" | "move" | "mut"
-        | "pub" | "ref" | "return" | "static" | "struct" | "trait" | "true" | "type" | "unsafe"
-        | "use" | "where" | "while" | "async" | "await" | "dyn" | "abstract" | "become" | "box"
-        | "do" | "final" | "gen" | "macro" | "override" | "priv" | "try" | "typeof" | "unsized"
-        | "virtual" | "yield" => format!("r#{name}"),
-        _ => name.to_owned(),
+    if is_rust_raw_keyword(name) {
+        format!("r#{name}")
+    } else {
+        name.to_owned()
     }
 }
 
@@ -1358,6 +1357,19 @@ pub fn check_to_json(check: &CheckResult) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn 흐름_이름과_통로_시험_크레이트_이름은_같은_예약어_목록을_쓴다() {
+        assert_eq!(RUST_RAW_KEYWORDS.len(), 48);
+        assert!(validate_frame_rel("app/src/flows/gen.rs").is_err());
+        assert_eq!(door_test_crate_name("gen"), "r#gen");
+        for name in ["crate", "self", "super", "std"] {
+            assert!(validate_frame_rel(&format!("app/src/flows/{name}.rs")).is_err(), "{name}");
+            assert_eq!(door_test_crate_name(name), name);
+        }
+        assert!(validate_frame_rel("app/src/flows/order.rs").is_ok());
+        assert_eq!(door_test_crate_name("order"), "order");
+    }
 
     #[test]
     fn 실패_직전에_두_매니페스트가_변해도_정확히_복구한다() {

@@ -216,7 +216,7 @@ fn send_response(stream: &mut impl Write, status: u16, content_type: &str, body:
         _ => "Internal Server Error",
     };
     let header = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nContent-Security-Policy: default-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'\r\nX-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+        "HTTP/1.1 {status} {reason}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nContent-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'\r\nX-Frame-Options: DENY\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
         body.len()
     );
     let _ = stream.write_all(header.as_bytes());
@@ -521,6 +521,9 @@ pub fn handle_http<S: Read + Write>(
     let response = match (method.as_str(), path.as_str()) {
         ("GET", "/") => {
             return send_response(&mut stream, 200, "text/html; charset=utf-8", ui::HTML.as_bytes());
+        }
+        ("GET", "/studio.js") => {
+            return send_response(&mut stream, 200, "application/javascript; charset=utf-8", ui::JS.as_bytes());
         }
         ("GET", "/api/state") => context.with_project(root, |active_root, cache, saved| {
             Ok(json!({ "ok": true, "state": checked_state(active_root, cache, saved, None) }))
